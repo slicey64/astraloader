@@ -36,10 +36,17 @@ static const struct astra_color c_muted       = {90, 98, 114, 255};
 static const struct astra_color c_red         = {232, 58, 54, 255};
 static const struct astra_color c_green       = {34, 197, 94, 255};
 static const struct astra_color c_amber       = {245, 158, 11, 255};
+static const struct astra_color c_cyan        = {56, 189, 248, 255};
 static const struct astra_color c_wave        = {230, 236, 244, 238};
 static const struct astra_color c_grid        = {246, 248, 252, 92};
-static const struct astra_color c_aspect_mask = {6, 8, 11, 145};
-static const struct astra_color c_aspect_line = {246, 248, 252, 160};
+static const struct astra_color c_aspect_masks[4] = {
+    {6, 8, 11, 155}, /* 0: 65% (default) */
+    {6, 8, 11,   0}, /* 1: Lines only */
+    {6, 8, 11, 102}, /* 2: 40% */
+    {6, 8, 11, 242}  /* 3: 95% black */
+};
+static const struct astra_color c_aspect_line = {246, 248, 252, 168};
+static const struct astra_color c_dual_line   = {245, 158, 11, 210};
 
 /* Built-in palettes tuned for flat Swiss-minimalist typography & crisp 1px rules. */
 static const struct astra_theme theme_table[3] = {
@@ -444,48 +451,137 @@ static void draw_battery_stacked(struct painter *p, int right, int top_y,
                battery_text_color(s, fg));
 }
 
+/* Draw a crisp 4x4 degree ring right after a shutter angle string. */
+static void degree_ring(struct painter *p, int x, int y, const struct astra_color *c)
+{
+    frame(p, x, y, 5, 5, 1, c);
+}
+
+static void angle_text(char out[12], unsigned deg_x10)
+{
+    unsigned whole = udiv(deg_x10, 10u);
+    unsigned frac  = deg_x10 - whole * 10u;
+    number(out, whole);
+    if (frac) {
+        unsigned n = 0u; while (out[n]) ++n;
+        out[n++] = '.';
+        out[n++] = (char)('0' + frac);
+        out[n] = 0;
+    }
+}
+
+static void draw_shutter_metric(struct painter *p, const struct astra_state *s,
+                                int x, int right, int top_y, const char *shutter, int video)
+{
+    if (video && ASTRA_SHUTTER_ANGLE(s)) {
+        unsigned deg_x10 = 0u;
+        int locked = 0;
+        astra_shutter_angle_info(s, &deg_x10, &locked);
+        if (deg_x10) {
+            char ang[12];
+            angle_text(ang, deg_x10);
+            const struct astra_color *vc = locked ? &c_white : &c_amber;
+            text_draw(p, x, top_y, right, "ANGLE", F_XS, 1, 1, locked ? &c_green : &c_amber);
+            text_draw(p, x, top_y + 16, right - 6, ang, F_LG, 0, 0, vc);
+            int vw = text_width(ang, F_LG, 0, 0);
+            if (x + vw + 6 <= right) degree_ring(p, x + vw + 1, top_y + 17, vc);
+            return;
+        }
+    }
+    hud_metric(p, s, &c_white, x, right, top_y, "SHUTTER", shutter, ASTRA_ANIM_SHUTTER);
+}
+
+/* Draw horizontal letterbox or vertical pillarbox guide with selectable matte opacity
+ * and optional anamorphic desqueeze scaling (1.00x .. 2.00x). */
+static void draw_aspect_box(struct painter *p, int fy0, int fy1,
+                            unsigned target_num, unsigned target_den,
+                            unsigned ana_x100, const struct astra_color *mask,
+                            const struct astra_color *line, int fill_matte)
+{
+    int fh = fy1 - fy0;
+    /* Effective squeezed sensor ratio = (target_num / target_den) / (ana_x100 / 100)
+     *   = (target_num * 100) / (target_den * ana_x100). */
+    unsigned num = target_num * 100u;
+    unsigned den = target_den * ana_x100;
+    /* Compare against frame aspect 640 / fh: if num * fh > den * 640 -> letterbox (top/bot). */
+    if (num * (unsigned)fh > den * 640u) {
+        int ah = (int)udiv(640u * den, num);
+        if (ah > 20 && ah < fh) {
+            int bar = (fh - ah) >> 1;
+            if (fill_matte && mask->a) {
+                box(p, 0, fy0, 640, bar, mask);
+                box(p, 0, fy1 - bar, 640, bar, mask);
+            }
+            box(p, 0, fy0 + bar, 640, 1, line);
+            box(p, 0, fy1 - bar - 1, 640, 1, line);
+        }
+    } else {
+        int aw = (int)udiv((unsigned)fh * num, den);
+        if (aw > 20 && aw < 640) {
+            int side = (640 - aw) >> 1;
+            if (fill_matte && mask->a) {
+                box(p, 0, fy0, side, fh, mask);
+                box(p, 640 - side, fy0, side, fh, mask);
+            }
+            box(p, side, fy0, 1, fh, line);
+            box(p, 640 - side - 1, fy0, 1, fh, line);
+        }
+    }
+}
+
 /* Draw live-view framing guides strictly inside the active sensor frame [fy0..fy1]:
  *   Photo (3:2): y = 0..425  (640 x 426 — full 3:2 area, zero top bar)
  *   Video (16:9): y = 60..419 (640 x 360 — true 16:9 cinema letterbox) */
 static void draw_frame_overlays(struct painter *p, const struct astra_state *s,
                                 int fy0, int fy1)
 {
+    static const uint16_t ana_mul[5] = {100u, 133u, 150u, 180u, 200u};
     int fh = fy1 - fy0;
     int cy = fy0 + (fh >> 1);
+    unsigned ana = ana_mul[ASTRA_ANAMORPHIC(s)];
+    const struct astra_color *mask = &c_aspect_masks[ASTRA_MATTE_OPACITY(s)];
 
     unsigned aspect = ASTRA_ASPECT_GUIDE(s);
     if (aspect == 1u) {
-        int ah = 268;
-        if (ah < fh) {
-            int bar = (fh - ah) >> 1;
-            box(p, 0, fy0, 640, bar, &c_aspect_mask);
-            box(p, 0, fy1 - bar, 640, bar, &c_aspect_mask);
-            box(p, 0, fy0 + bar, 640, 1, &c_aspect_line);
-            box(p, 0, fy1 - bar - 1, 640, 1, &c_aspect_line);
-        }
+        draw_aspect_box(p, fy0, fy1, 239u, 100u, ana, mask, &c_aspect_line, 1);
     } else if (aspect == 2u) {
-        int ah = 346;
-        if (ah < fh) {
-            int bar = (fh - ah) >> 1;
-            box(p, 0, fy0, 640, bar, &c_aspect_mask);
-            box(p, 0, fy1 - bar, 640, bar, &c_aspect_mask);
-            box(p, 0, fy0 + bar, 640, 1, &c_aspect_line);
-            box(p, 0, fy1 - bar - 1, 640, 1, &c_aspect_line);
-        }
+        draw_aspect_box(p, fy0, fy1, 185u, 100u, ana, mask, &c_aspect_line, 1);
     } else if (aspect == 3u) {
-        int aw = (int)udiv((unsigned)(fh * 4), 5u);
-        int side = (640 - aw) >> 1;
-        box(p, 0, fy0, side, fh, &c_aspect_mask);
-        box(p, 640 - side, fy0, side, fh, &c_aspect_mask);
-        box(p, side, fy0, 1, fh, &c_aspect_line);
-        box(p, 640 - side - 1, fy0, 1, fh, &c_aspect_line);
+        draw_aspect_box(p, fy0, fy1, 4u, 5u, ana, mask, &c_aspect_line, 1);
     } else if (aspect == 4u) {
-        int aw = (fh * 9) >> 4;
-        int side = (640 - aw) >> 1;
-        box(p, 0, fy0, side, fh, &c_aspect_mask);
-        box(p, 640 - side, fy0, side, fh, &c_aspect_mask);
-        box(p, side, fy0, 1, fh, &c_aspect_line);
-        box(p, 640 - side - 1, fy0, 1, fh, &c_aspect_line);
+        draw_aspect_box(p, fy0, fy1, 9u, 16u, ana, mask, &c_aspect_line, 1);
+    } else if (aspect == 5u) {
+        /* Dual 16:9 + 9:16 (horizontal + vertical deliverables simultaneously) */
+        draw_aspect_box(p, fy0, fy1, 16u, 9u, ana, mask, &c_aspect_line, 1);
+        draw_aspect_box(p, fy0, fy1, 9u, 16u, ana, mask, &c_dual_line, 0);
+    } else if (aspect == 6u) {
+        /* Dual 2.39:1 cinema + 4:5 portrait */
+        draw_aspect_box(p, fy0, fy1, 239u, 100u, ana, mask, &c_aspect_line, 1);
+        draw_aspect_box(p, fy0, fy1, 4u, 5u, ana, mask, &c_dual_line, 0);
+    } else if (aspect == 7u) {
+        /* Dual 2.39:1 cinema + 9:16 vertical */
+        draw_aspect_box(p, fy0, fy1, 239u, 100u, ana, mask, &c_aspect_line, 1);
+        draw_aspect_box(p, fy0, fy1, 9u, 16u, ana, mask, &c_dual_line, 0);
+    }
+
+    /* Histogram-driven Highlight Clip / Shadow Crush border alerts (zero panel-LUT distortion). */
+    if (ASTRA_CLIP_ALERT(s) == 2u && (s->valid & ASTRA_VALID_WAVE)) {
+        int hi_clip  = ((unsigned)s->wave[46] + (unsigned)s->wave[47] >= 300u) || s->wave[47] >= 200u;
+        int lo_crush = ((unsigned)s->wave[0]  + (unsigned)s->wave[1]  >= 300u) || s->wave[0]  >= 200u;
+        if (hi_clip)  box(p, 0, fy0, 640, 3, &c_red);
+        if (lo_crush) box(p, 0, fy1 - 3, 640, 3, &c_cyan);
+    }
+
+    /* Live Safe-Guard / Conflict Warning pill (top-center inside sensor frame). */
+    char warn[36];
+    if (astra_active_warning(s, warn)) {
+        static const struct astra_color c_wbg = {24, 12, 12, 224};
+        int ww = text_width(warn, F_XS, 0, 1) + 22;
+        if (ww > 360) ww = 360;
+        int wx = (640 - ww) >> 1;
+        box(p, wx, fy0 + 8, ww, 22, &c_wbg);
+        frame(p, wx, fy0 + 8, ww, 22, 1, &c_red);
+        text_center(p, wx + 6, wx + ww - 6, fy0 + 13, warn, F_XS, 0, 1, &c_amber);
     }
 
     unsigned grid = ASTRA_GRID_MODE(s);
@@ -583,20 +679,28 @@ static void draw_stop_meter(struct painter *p, int x, int y, int w,
     }
 }
 
-/* Floating translucent live histogram above the bottom bar on the left. */
+/* Floating translucent live histogram above the bottom bar on the left,
+ * with optional red highlight-clip & cyan shadow-crush indicators from wave[48]. */
 static void draw_histogram(struct painter *p, int x0, int bottom_y, int max_h,
                            const struct astra_state *s)
 {
     if (!ASTRA_WAVE_ON(s)) return;
     static const struct astra_color c_hbg = {8, 10, 14, 168};
     int top_y = bottom_y - max_h - 4;
+    int alert = ASTRA_CLIP_ALERT(s) != 0u && (s->valid & ASTRA_VALID_WAVE);
+    int hi_clip  = alert && (((unsigned)s->wave[46] + (unsigned)s->wave[47] >= 300u) || s->wave[47] >= 200u);
+    int lo_crush = alert && (((unsigned)s->wave[0]  + (unsigned)s->wave[1]  >= 300u) || s->wave[0]  >= 200u);
     box(p, x0 - 4, top_y, 104, max_h + 7, &c_hbg);
-    frame(p, x0 - 4, top_y, 104, max_h + 7, 1, &c_edge);
+    frame(p, x0 - 4, top_y, 104, max_h + 7, 1, hi_clip ? &c_red : (lo_crush ? &c_cyan : &c_edge));
     box(p, x0, bottom_y, 96, 1, &c_muted);
     if (!(s->valid & ASTRA_VALID_WAVE)) return;
     for (unsigned i = 0; i < ASTRA_WAVE_BINS; ++i) {
         int h = (int)(((unsigned)s->wave[i] * (unsigned)max_h) >> 8);
-        if (h) box(p, x0 + (int)i * 2, bottom_y - h, 2, h, &c_wave);
+        if (!h) continue;
+        const struct astra_color *bc = &c_wave;
+        if (hi_clip && i >= 46u) bc = &c_red;
+        else if (lo_crush && i <= 1u) bc = &c_cyan;
+        box(p, x0 + (int)i * 2, bottom_y - h, 2, h, bc);
     }
 }
 
@@ -797,7 +901,7 @@ static void live(struct painter *p, const struct astra_state *s,
             box(p, 0, 426, 640, 54, strip);
             box(p, 0, 426, 640, 1, &c_edge);
             hud_metric(p, s, &c_white, 12,  58,  434, "FPS",     fps,      ASTRA_ANIM_FPS);
-            hud_metric(p, s, &c_white, 64,  156, 434, "SHUTTER", shutter,  ASTRA_ANIM_SHUTTER);
+            draw_shutter_metric(p, s, 64, 156, 434, shutter, 1);
             hud_metric(p, s, &c_white, 164, 242, 434, "IRIS",    aperture, ASTRA_ANIM_APERTURE);
             if (s->valid & ASTRA_VALID_REC_TIME) clock_text(rec, s->rec_seconds);
             else { rec[0]='0'; rec[1]='0'; rec[2]=':'; rec[3]='0'; rec[4]='0'; rec[5]=':'; rec[6]='0'; rec[7]='0'; rec[8]=0; }
@@ -897,9 +1001,9 @@ static void live(struct painter *p, const struct astra_state *s,
         box(p, 0, 0, 640, 54, strip);
         box(p, 0, 54, 640, 1, &c_edge);
 
-        /* Left Wing: FPS | SHUTTER | IRIS */
+        /* Left Wing: FPS | SHUTTER (or ANGLE) | IRIS */
         hud_metric(p, s, &c_white, 16,  64,  8, "FPS",     fps,      ASTRA_ANIM_FPS);
-        hud_metric(p, s, &c_white, 72,  164, 8, "SHUTTER", shutter,  ASTRA_ANIM_SHUTTER);
+        draw_shutter_metric(p, s, 72, 164, 8, shutter, 1);
         hud_metric(p, s, &c_white, 172, 244, 8, "IRIS",    aperture, ASTRA_ANIM_APERTURE);
 
         /* Dead Center (x = 250..390 -> exact midpoint 320): TC / REC timecode */
@@ -911,9 +1015,12 @@ static void live(struct painter *p, const struct astra_state *s,
         text_center(p, 250, 390, 8,  recording ? "REC" : "TC", F_XS, 1, 1, recording ? &c_red : &c_label);
         text_center(p, 250, 390, 24, rec, F_LG, 0, 0, recording ? &c_red : &c_white);
 
-        /* Right Wing: ISO | LOOK (Profile) | BATTERY */
+        /* Right Wing: ISO | LOOK (Profile or Anamorphic badge) | BATTERY */
         hud_metric(p, s, &c_white, 398, 480, 8, "ISO", iso, ASTRA_ANIM_ISO);
-        if (has_pp) {
+        if (ASTRA_ANAMORPHIC(s)) {
+            static const char ana_lbl[5][6] = {"", "1.33x", "1.5x", "1.8x", "2.0x"};
+            hud_metric(p, s, &c_white, 488, 554, 8, "ANA", ana_lbl[ASTRA_ANAMORPHIC(s)], ASTRA_ANIM_COUNT);
+        } else if (has_pp) {
             hud_metric(p, s, &c_white, 488, 554, 8, "LOOK", pp_s, ASTRA_ANIM_COUNT);
         }
         draw_battery_stacked(p, 624, 10, s, battery, &c_white, &c_label);

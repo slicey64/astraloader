@@ -182,6 +182,7 @@ __attribute__((used)) void astra_life(int on)
     if (!on) {
         publish_ui(s,0);
         astra_pet_save(s, cs_now_ms(), 1);
+        (void)astra_cfg_save(s, 0u);
         uint8_t *ge = (uint8_t *)(uintptr_t)s->ge;
         uint32_t was_active = __atomic_load_n(&s->active, __ATOMIC_ACQUIRE);
         uint32_t max_draw = astra_telemetry_max_draw_ms(s);
@@ -207,6 +208,7 @@ __attribute__((used)) void astra_life(int on)
     }
     for (unsigned i = 0; i < sizeof(*s); ++i) ((uint8_t *)s)[i] = 0;
     astra_registry_init(s);
+    (void)astra_cfg_load(s, 0u);
     astra_pet_load(s, cs_now_ms());
     unsigned flags = astra_telemetry_init(s);
     test_log_tag(ASTRA_LOG, "FW", flags);

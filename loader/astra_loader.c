@@ -46,6 +46,8 @@
 #define STAGE_DIR          "/tmp_bt/mlv2"
 #define MODS_DIR           "/tmp_bt/mods"
 #define ASTRA_DIR          "/tmp_bt/astra"
+#define LUTS_DIR           "/tmp_bt/luts"
+#define PRESETS_DIR        "/tmp_bt/presets"
 #define RECEIPT_PATH       "/tmp_bt/mlv2/receipt"
 
 /* Verified ILCE-7M3 FW 4.04 viewUnified2.so (f561a1e5...) offsets */
@@ -419,15 +421,17 @@ static void a2_schedule_auto_boot(uint32_t libobj_base, ShimState *shim, uint8_t
 static void astra_worker_main(void *arg) {
     (void)arg;
 
-    /* 1. Ensure RAM-only tmpfs (8 MiB) on /tmp_bt */
+    /* 1. Ensure RAM-only tmpfs (24 MiB max; sparse, uses RAM only for actual files) on /tmp_bt */
     if (!a2_is_tmp_bt_mounted()) {
-        a2_sc5(NR_MOUNT, (long)"tmpfs", (long)TMP_ROOT, (long)"tmpfs", 0, (long)"size=8192k,mode=0700");
+        a2_sc5(NR_MOUNT, (long)"tmpfs", (long)TMP_ROOT, (long)"tmpfs", 0, (long)"size=24576k,mode=0700");
     }
     if (!a2_is_tmp_bt_mounted()) return;
 
     a2_sc2(NR_MKDIR, (long)STAGE_DIR, 0700);
     a2_sc2(NR_MKDIR, (long)MODS_DIR, 0700);
     a2_sc2(NR_MKDIR, (long)ASTRA_DIR, 0700);
+    a2_sc2(NR_MKDIR, (long)LUTS_DIR, 0700);
+    a2_sc2(NR_MKDIR, (long)PRESETS_DIR, 0700);
     a2_log_str("ASTRA_V2_START\n");
 
     /* 2. Wait for libtestcmd.so, viewUnified2.so, libObj.so in /proc/self/maps */
@@ -452,7 +456,8 @@ static void astra_worker_main(void *arg) {
     struct asd_result sres;
     int sd_rc = ASD_RC_NOT_READY;
     for (uint32_t tries = 0; tries < 240u; tries++) {
-        sd_rc = asd_stage_dual_slot(SLOT1_DEV, SLOT2_DEV, MODS_DIR, ASTRA_AUTO_CFG_PATH, sc, &sres);
+        sd_rc = asd_stage_dual_slot_ext(SLOT1_DEV, SLOT2_DEV, MODS_DIR, ASTRA_AUTO_CFG_PATH,
+                                        LUTS_DIR, PRESETS_DIR, sc, &sres);
         if (sd_rc == ASD_RC_OK || sd_rc == ASD_RC_DISABLED || sd_rc == ASD_RC_BAD_SHA) break;
         if (sd_rc == ASD_RC_NOMODS && tries >= 20u) break; /* waited 10s past ready with no mods */
         a2_sleep_ms(500u);
@@ -466,6 +471,8 @@ static void astra_worker_main(void *arg) {
     a2_log_kv("ASTRA_V2_SD_SLOT", (uint32_t)sres.slot_id);
     a2_log_kv("ASTRA_V2_SD_MODE", (uint32_t)sres.mode);
     a2_log_kv("ASTRA_V2_MODS_STAGED", sres.mods_staged);
+    if (sres.luts_staged) a2_log_kv("ASTRA_V2_LUTS_STAGED", sres.luts_staged);
+    if (sres.presets_staged) a2_log_kv("ASTRA_V2_PRESETS_STAGED", sres.presets_staged);
 
     /* Mark sd-managed so astra_core scans /tmp_bt/mods exclusively */
     {

@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "../cinema_common/astra_picker.h"
 #include "recipe_lab_data.h"
+#include "rl_sd_presets.h"
 
 #define RL_MAGIC        0x524c4142u /* "RLAB" */
 
@@ -65,9 +66,9 @@ struct rl_state {
     uint32_t reserved_skip_first_menu;
     uint32_t reserved_swallow_enter_rel;
     uint32_t idx;
-    uint32_t reserved_osd_a;
-    uint32_t reserved_osd_b;
-    uint32_t reserved_osd_pa;
+    uint32_t sd_buf;      /* mmap2 page holding RecipeEntry[RL_MAX_SD_PRESETS] (0 if none) */
+    uint32_t sd_count;    /* number of custom SD photo presets loaded from /tmp_bt/presets */
+    uint32_t pack;        /* active pack index (0..RL_PACK_COUNT-1) */
     uint32_t reserved_keeper;
     uint32_t reserved_kstack;
     uint32_t reserved_idle;
@@ -147,12 +148,172 @@ static int fs3d_look_active(volatile struct rl_state *s) {
     return w[0] == FS_MAGIC && w[2] == FS_ACTIVE;   /* magic, mode */
 }
 
+static uint32_t rl_sd_cnt(volatile struct rl_state *s) {
+    return (s && s->sd_buf && s->sd_count <= RL_MAX_SD_PRESETS) ? s->sd_count : 0u;
+}
+
+static uint32_t rl_total_recipes(volatile struct rl_state *s) {
+#ifdef RL_NO_BUILTINS
+    return 1u + rl_sd_cnt(s);
+#else
+    return RL_NUM_RECIPES + rl_sd_cnt(s);
+#endif
+}
+
+static uint32_t rl_total_groups(volatile struct rl_state *s) {
+#ifdef RL_NO_BUILTINS
+    return 1u + (rl_sd_cnt(s) > 0u ? 1u : 0u);
+#else
+    return RL_NUM_GROUPS + (rl_sd_cnt(s) > 0u ? 1u : 0u);
+#endif
+}
+
+static const RecipeEntry *rl_entry(volatile struct rl_state *s, uint32_t idx) {
+#ifndef RL_NO_BUILTINS
+    if (idx < RL_NUM_RECIPES) return &RL_RECIPES[idx];
+    uint32_t sc = rl_sd_cnt(s);
+    if (idx < RL_NUM_RECIPES + sc) {
+        return &((const RecipeEntry *)(uintptr_t)s->sd_buf)[idx - RL_NUM_RECIPES];
+    }
+#else
+    if (idx == 0u) return &RL_RECIPES[0];
+    uint32_t sc = rl_sd_cnt(s);
+    if (idx <= sc) {
+        return &((const RecipeEntry *)(uintptr_t)s->sd_buf)[idx - 1u];
+    }
+#endif
+    return &RL_RECIPES[0];
+}
+
+/* ---------------- Pack Definitions (POC curated packs + SD + All) ---------------- */
+struct rl_pack_def {
+    char     name[20];
+    char     title[16];
+    char     desc[36];
+    uint8_t  count;
+    uint8_t  items[22];
+};
+
+#ifdef RL_NO_BUILTINS
+#define RL_CURATED_PACKS 0u
+#else
+#define RL_CURATED_PACKS 6u
+static const struct rl_pack_def RL_PACKS[RL_CURATED_PACKS] = {
+    { "Fuji Film",      "FUJI FILM",     "Provia, Chrome, Pro 400H",         21u, {8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,0} },
+    { "Kodak Film",     "KODAK FILM",    "Portra, Gold 200, Tri-X",          14u, {29,30,31,32,33,34,35,36,37,38,39,40,41,42,0,0,0,0,0,0,0,0} },
+    { "Cinema & GR",    "CINEMA RICOH",  "Cinestill 800T, GR Pos",           12u, {43,44,45,46,47,48,49,50,51,52,53,54,0,0,0,0,0,0,0,0,0,0} },
+    { "Leica & Sony",   "LEICA SONY",    "Leica Classic, Sony FL",           12u, {55,56,57,58,59,1,2,3,4,5,6,7,0,0,0,0,0,0,0,0,0,0} },
+    { "Ilford B&W",     "ILFORD B&W",    "HP5, FP4, Delta, Pan F",            5u, {72,73,74,75,76,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0} },
+    { "Classic Color",  "CLASSIC COLOR", "Canon, Nikon, Agfa, Pola",         12u, {60,61,62,63,64,65,66,67,68,69,70,71,0,0,0,0,0,0,0,0,0,0} },
+};
+#endif
+
+#define RL_PACK_SD    RL_CURATED_PACKS
+#define RL_PACK_ALL   (RL_CURATED_PACKS + 1u)
+#define RL_PACK_COUNT (RL_CURATED_PACKS + 2u)
+
+static uint32_t rl_pack_len(volatile struct rl_state *s, uint32_t pack) {
+    if (pack == RL_PACK_SD) return rl_sd_cnt(s);
+    if (pack == RL_PACK_ALL) {
+        uint32_t tot = rl_total_recipes(s);
+        return tot > 0u ? (tot - 1u) : 0u;
+    }
+#ifndef RL_NO_BUILTINS
+    if (pack < RL_CURATED_PACKS) return RL_PACKS[pack].count;
+#endif
+    return 0u;
+}
+
+static uint32_t rl_pack_slots(volatile struct rl_state *s, uint32_t pack) {
+    return 1u + rl_pack_len(s, pack);
+}
+
+static uint32_t rl_pack_to_global(volatile struct rl_state *s, uint32_t pack, uint32_t pos) {
+    if (pos == 0u) return 0u;
+    if (pack == RL_PACK_SD) {
+        uint32_t sc = rl_sd_cnt(s);
+        if (pos > sc) return 0u;
+#ifdef RL_NO_BUILTINS
+        return pos;
+#else
+        return RL_NUM_RECIPES + (pos - 1u);
+#endif
+    }
+    if (pack == RL_PACK_ALL) {
+        return pos < rl_total_recipes(s) ? pos : 0u;
+    }
+#ifndef RL_NO_BUILTINS
+    if (pack < RL_CURATED_PACKS && pos <= RL_PACKS[pack].count) {
+        return (uint32_t)RL_PACKS[pack].items[pos - 1u];
+    }
+#endif
+    return 0u;
+}
+
+static uint32_t rl_global_to_pack_pos(volatile struct rl_state *s, uint32_t pack, uint32_t gidx) {
+    if (gidx == 0u) return 0u;
+    uint32_t len = rl_pack_len(s, pack);
+    if (pack == RL_PACK_ALL) return gidx <= len ? gidx : 0u;
+    for (uint32_t p = 1u; p <= len; p++) {
+        if (rl_pack_to_global(s, pack, p) == gidx) return p;
+    }
+    return 0u;
+}
+
+static uint32_t rl_next_pack(volatile struct rl_state *s, uint32_t cur, int dir) {
+    uint32_t p = cur;
+    for (uint32_t step = 0u; step < RL_PACK_COUNT; step++) {
+        if (dir < 0) p = (p == 0u) ? (RL_PACK_COUNT - 1u) : (p - 1u);
+        else p = (p + 1u >= RL_PACK_COUNT) ? 0u : (p + 1u);
+        if (p != RL_PACK_ALL && rl_pack_len(s, p) > 0u) return p;
+    }
+    return cur;
+}
+
+static void rl_copy_str(char *dst, const char *src, unsigned cap) {
+    unsigned i = 0u;
+    if (src) while (i + 1u < cap && src[i]) { dst[i] = src[i]; i++; }
+    if (cap) dst[i] = 0;
+}
+
+static const char *rl_group_name(uint32_t g) {
+    return g < RL_NUM_GROUPS ? RL_GROUP_NAMES[g] : "Custom SD";
+}
+
+static uint32_t rl_group_start(uint32_t g) {
+    return g < RL_NUM_GROUPS ? (uint32_t)RL_GROUP_START[g] : RL_NUM_RECIPES;
+}
+
+static void rl_free_sd(volatile struct rl_state *s) {
+    if (s->sd_buf) {
+        rl_os_free((void *)(uintptr_t)s->sd_buf, RL_SD_ALLOC_BYTES);
+        s->sd_buf = 0u;
+    }
+    s->sd_count = 0u;
+}
+
+static void rl_load_sd(volatile struct rl_state *s) {
+    rl_free_sd(s);
+    RecipeEntry *arr = (RecipeEntry *)rl_os_alloc(RL_SD_ALLOC_BYTES);
+    if (!arr) return;
+    uint32_t cnt = rl_scan_presets_dir(RL_SD_PRESET_DIR, arr, RL_MAX_SD_PRESETS);
+    if (cnt == 0u) {
+        rl_os_free(arr, RL_SD_ALLOC_BYTES);
+        return;
+    }
+    s->sd_buf = (uint32_t)(uintptr_t)arr;
+    s->sd_count = cnt;
+    log_line("sd_presets", cnt);
+}
+
 /* idx, or the next recipe without a Picture Effect in direction dir when a look is active. */
+__attribute__((noinline, used))
 static uint32_t pe_guard(volatile struct rl_state *s, uint32_t idx, int dir) {
-    if (idx >= RL_NUM_RECIPES || !RL_RECIPES[idx].pe || !fs3d_look_active(s)) return idx;
+    uint32_t total = rl_total_recipes(s);
+    if (idx >= total || !rl_entry(s, idx)->pe || !fs3d_look_active(s)) return idx;
     uint32_t from = idx;
-    for (uint32_t n = 0; n < RL_NUM_RECIPES && RL_RECIPES[idx].pe; n++)
-        idx = dir < 0 ? (idx == 0u ? RL_NUM_RECIPES - 1u : idx - 1u) : (idx + 1u >= RL_NUM_RECIPES ? 0u : idx + 1u);
+    for (uint32_t n = 0; n < total && rl_entry(s, idx)->pe; n++)
+        idx = dir < 0 ? (idx == 0u ? total - 1u : idx - 1u) : (idx + 1u >= total ? 0u : idx + 1u);
     log_line("pe_skip", from);
     return idx;
 }
@@ -184,8 +345,9 @@ static void *make_param_list(const volatile struct vu_api_table *api) {
 }
 
 static void apply_recipe(uint32_t idx) {
-    if (idx >= RL_NUM_RECIPES) return;
-    const RecipeEntry *r = &RL_RECIPES[idx];
+    volatile struct rl_state *s = RL_STATE;
+    if (idx >= rl_total_recipes(s)) return;
+    const RecipeEntry *r = rl_entry(s, idx);
     pe_flag(r->pe != 0u);     /* before the camera switches the effect on */
     const volatile struct vu_api_table *api = &rl_vu_api;
     fn_plist_add_t plist_add = (fn_plist_add_t)(uintptr_t)api->plist_add;
@@ -259,7 +421,58 @@ extern void rl_post_render_cb(void);
 static volatile struct astra_mbox *rl_mbox(volatile struct rl_state *s) {
     return astra_mbox_find(pr_hub_find((uint8_t *)(uintptr_t)s->gfxeng));
 }
+static uint32_t pe_guard_pack(volatile struct rl_state *s, uint32_t pack, uint32_t pos, int dir) {
+    uint32_t slots = rl_pack_slots(s, pack);
+    if (pos >= slots) pos = 0u;
+    uint32_t gidx = rl_pack_to_global(s, pack, pos);
+    if (!rl_entry(s, gidx)->pe || !fs3d_look_active(s)) return pos;
+    uint32_t from = gidx;
+    for (uint32_t n = 0u; n < slots && rl_entry(s, rl_pack_to_global(s, pack, pos))->pe; n++) {
+        pos = dir < 0 ? (pos == 0u ? slots - 1u : pos - 1u) : (pos + 1u >= slots ? 0u : pos + 1u);
+    }
+    log_line("pe_skip", from);
+    return pos;
+}
+
 static void rl_publish(volatile struct rl_state *s,volatile struct astra_mbox *m);
+static int rl_pack_info(uint32_t pack_idx, struct astra_pack_info *out) {
+    volatile struct rl_state *s = RL_STATE;
+    if (s->magic != RL_MAGIC || !out || pack_idx >= RL_PACK_COUNT) return 0;
+    out->flags = 0u;
+    out->count = (uint16_t)rl_pack_len(s, pack_idx);
+    if (pack_idx == RL_PACK_SD) {
+        rl_copy_str(out->name, "SD Presets", sizeof(out->name));
+        rl_copy_str(out->desc, "Custom on SD:/PRESETS", sizeof(out->desc));
+        out->flags = ASTRA_PACK_FLAG_SD;
+        return 1;
+    }
+    if (pack_idx == RL_PACK_ALL) {
+        rl_copy_str(out->name, "All Recipes", sizeof(out->name));
+        rl_copy_str(out->desc, "All installed recipes", sizeof(out->desc));
+        out->flags = ASTRA_PACK_FLAG_ALL;
+        return 1;
+    }
+#ifndef RL_NO_BUILTINS
+    rl_copy_str(out->name, RL_PACKS[pack_idx].name, sizeof(out->name));
+    rl_copy_str(out->desc, RL_PACKS[pack_idx].desc, sizeof(out->desc));
+    return 1;
+#else
+    return 0;
+#endif
+}
+static int rl_set_pack(uint32_t pack_idx) {
+    volatile struct rl_state *s = RL_STATE;
+    if (s->magic != RL_MAGIC || pack_idx >= RL_PACK_COUNT) return 0;
+    s->pack = pack_idx;
+    uint32_t len = rl_pack_len(s, pack_idx);
+    uint32_t cur_pos = rl_global_to_pack_pos(s, pack_idx, s->idx);
+    uint32_t target_pos = (cur_pos > 0u) ? cur_pos : (len > 0u ? 1u : 0u);
+    __atomic_store_n(&s->picker.pending, target_pos + 1u, __ATOMIC_RELEASE);
+    volatile struct astra_mbox *m = rl_mbox(s);
+    rl_publish(s, m);
+    picker_wake(rl_obj_api, s->picker.wake_ok);
+    return 1;
+}
 static void rl_open(void) {
     volatile struct rl_state *s=RL_STATE;
     if (s->magic!=RL_MAGIC) return;
@@ -267,25 +480,34 @@ static void rl_open(void) {
     picker_open(&s->picker,&s->armed,m,1u,rl_obj_api);
     rl_publish(s,m);
 }
-static void rl_set(uint32_t idx) {
+static void rl_set(uint32_t pos) {
     volatile struct rl_state *s=RL_STATE;
-    if (s->magic!=RL_MAGIC || idx>=RL_NUM_RECIPES) return;
-    __atomic_store_n(&s->picker.pending,idx+1u,__ATOMIC_RELEASE);
+    if (s->magic!=RL_MAGIC || pos>=rl_pack_slots(s, s->pack)) return;
+    __atomic_store_n(&s->picker.pending,pos+1u,__ATOMIC_RELEASE);
     picker_wake(rl_obj_api,s->picker.wake_ok);
 }
 static void rl_publish(volatile struct rl_state *s,volatile struct astra_mbox *m) {
     if (!m) return;
-    m->rl_idx=(uint16_t)s->idx; m->rl_count=RL_NUM_RECIPES;
-    m->rl_flags=(uint16_t)(RL_RECIPES[s->idx].pe?1u:0u);
-    astra_mbox_text(m->rl_group,RL_GROUP_NAMES[RL_RECIPES[s->idx].group],sizeof(m->rl_group));
-    astra_mbox_text(m->rl_name,RL_RECIPES[s->idx].name,sizeof(m->rl_name));
+    uint32_t pack = s->pack < RL_PACK_COUNT ? s->pack : RL_PACK_ALL;
+    uint32_t slots = rl_pack_slots(s, pack);
+    uint32_t pos = rl_global_to_pack_pos(s, pack, s->idx);
+    const RecipeEntry *r=rl_entry(s,s->idx);
+    m->rl_idx=(uint16_t)pos; m->rl_count=(uint16_t)slots;
+    m->rl_flags=(uint16_t)((r->pe?1u:0u)|(rl_sd_cnt(s)?2u:0u));
+    astra_mbox_text(m->rl_group,rl_group_name(r->group),sizeof(m->rl_group));
+    astra_mbox_text(m->rl_name,r->name,sizeof(m->rl_name));
     m->rl_open_fn=(uint32_t)(uintptr_t)&rl_open|1u; m->rl_set_fn=(uint32_t)(uintptr_t)&rl_set|1u;
+    m->rl_pack_idx=(uint8_t)pack;
+    m->rl_pack_count=(uint8_t)RL_PACK_COUNT;
+    m->rl_pack_info_fn=(uint32_t)(uintptr_t)&rl_pack_info|1u;
+    m->rl_set_pack_fn=(uint32_t)(uintptr_t)&rl_set_pack|1u;
     m->rl_armed=(uint8_t)!!s->armed;
     __atomic_store_n(&m->rl_on,1u,__ATOMIC_RELEASE);
 }
 static void rl_clear(volatile struct astra_mbox *m) {
     if (!m) return;
     m->rl_open_fn=0; m->rl_set_fn=0; m->rl_armed=0; m->rl_on=0;
+    m->rl_pack_info_fn=0; m->rl_set_pack_fn=0; m->rl_pack_count=0;
     astra_mbox_release(m,1u);
 }
 __attribute__((used)) void rl_post_render_cb(void) {
@@ -298,33 +520,58 @@ __attribute__((used)) void rl_post_render_cb(void) {
         rl_publish(s,m);
         return;
     }
-    uint32_t now=picker_now(), id, next=s->idx;
+    uint32_t pack = s->pack < RL_PACK_COUNT ? s->pack : RL_PACK_ALL;
+    uint32_t slots = rl_pack_slots(s, pack);
+    uint32_t total = rl_total_recipes(s), ngroups = rl_total_groups(s);
+    uint32_t now=picker_now(), id;
+    uint32_t pos = rl_global_to_pack_pos(s, pack, s->idx);
+    if (pos >= slots) pos = 0u;
     if (s->picker.stock_wait) { s->picker.stock_wait=0; s->picker.last_ms=now; }
     picker_timeout(&s->picker,&s->armed,m,1u,now);
     if (!s->picker.pb_ok || ((uint32_t (*)(void))(uintptr_t)rl_obj_api[9])()) {
         s->armed=0; astra_mbox_release(m,1u);
     }
+    int pack_changed = 0;
     while (picker_pop(&s->picker,&id)) {
         int dir=1;
-        if (id==KEY_LEFT_PRESS) { next=next?next-1u:RL_NUM_RECIPES-1u; dir=-1; }
-        else if (id==KEY_RIGHT_PRESS) next=(next+1u)%RL_NUM_RECIPES;
+        if (id==KEY_LEFT_PRESS) { pos = pos ? pos - 1u : slots - 1u; dir=-1; }
+        else if (id==KEY_RIGHT_PRESS) pos = (pos + 1u >= slots) ? 0u : pos + 1u;
         else if (id==KEY_UP_PRESS || id==KEY_DOWN_PRESS) {
-            uint32_t g=RL_RECIPES[next].group;
-            g=id==KEY_UP_PRESS?(g?g-1u:RL_NUM_GROUPS-1u):(g+1u)%RL_NUM_GROUPS;
-            next=RL_GROUP_START[g];
+            if (pack == RL_PACK_ALL) {
+                uint32_t gidx = rl_pack_to_global(s, pack, pos);
+                uint32_t g=rl_entry(s,gidx)->group;
+                if (g>=ngroups) g=0u;
+                g=id==KEY_UP_PRESS?(g?g-1u:ngroups-1u):((g+1u>=ngroups)?0u:g+1u);
+                uint32_t start=rl_group_start(g);
+                pos=(start<total)?start:0u;
+            } else {
+                pack = rl_next_pack(s, pack, id == KEY_UP_PRESS ? -1 : 1);
+                s->pack = pack;
+                slots = rl_pack_slots(s, pack);
+                pos = slots > 1u ? 1u : 0u;
+                pack_changed = 1;
+            }
         }
-        next=pe_guard(s,next,dir);
+        pos = pe_guard_pack(s, pack, pos, dir);
     }
     uint32_t pending=__atomic_exchange_n(&s->picker.pending,0u,__ATOMIC_ACQ_REL);
-    if (pending && pending<=RL_NUM_RECIPES) next=pe_guard(s,pending-1u,1);
-    if (next!=s->idx || pending) { apply_recipe(next); s->idx=next; }
+    if (pending && pending<=slots) pos=pe_guard_pack(s, pack, pending-1u, 1);
+    uint32_t next_global = rl_pack_to_global(s, pack, pos);
+    if (next_global!=s->idx || pending || pack_changed) { apply_recipe(next_global); s->idx=next_global; }
     picker_awake(&s->picker,rl_obj_api,s->armed && !(m && m->astra_active));
     rl_publish(s,m);
     if (!s->armed || (m && m->astra_active && (m->astra_view || m->modal_owner!=1u))) return;
-    uint32_t prev=s->idx?s->idx-1u:RL_NUM_RECIPES-1u, after=(s->idx+1u)%RL_NUM_RECIPES;
-    const RecipeEntry *r=&RL_RECIPES[s->idx];
+    uint32_t cur_pos = rl_global_to_pack_pos(s, pack, s->idx);
+    uint32_t prev_p = cur_pos ? cur_pos - 1u : slots - 1u;
+    uint32_t next_p = (cur_pos + 1u >= slots) ? 0u : cur_pos + 1u;
+    const RecipeEntry *r=rl_entry(s,s->idx);
     char title[32],hint[64]; unsigned n=0;
-    picker_title(title,sizeof(title),RL_GROUP_NAMES[r->group],s->idx,RL_NUM_RECIPES-1u);
+    const char *lbl = rl_group_name(r->group);
+    if (pack == RL_PACK_SD) lbl = "SD PRESETS";
+#ifndef RL_NO_BUILTINS
+    else if (pack < RL_CURATED_PACKS) lbl = RL_PACKS[pack].title;
+#endif
+    picker_title(title,sizeof(title),lbl,cur_pos,slots > 1u ? slots - 1u : 0u);
     hint[0]=0; n=picker_label(hint,sizeof(hint),n,"ST ");
     n=picker_signed(hint,sizeof(hint),n,r->sat); n=picker_put(hint,sizeof(hint),n,'/');
     n=picker_signed(hint,sizeof(hint),n,r->con); n=picker_put(hint,sizeof(hint),n,'/');
@@ -340,7 +587,9 @@ __attribute__((used)) void rl_post_render_cb(void) {
     n=picker_label(hint,sizeof(hint),n,r->dro==6u?"DRO AUTO":"DRO ");
     if (r->dro!=6u) picker_num(hint,sizeof(hint),n,r->dro);
     picker_draw(rl_obj_api,m,title,hint,
-        RL_RECIPES[prev].name,RL_RECIPES[s->idx].name,RL_RECIPES[after].name,0);
+        rl_entry(s,rl_pack_to_global(s,pack,prev_p))->name,
+        r->name,
+        rl_entry(s,rl_pack_to_global(s,pack,next_p))->name,0);
 }
 uint32_t rl_event_push(void *mgr,void *ev,uint32_t notify) {
     volatile struct rl_state *s=RL_STATE;
@@ -360,21 +609,36 @@ void rl_life(int on) {
         picker_stop(&s->picker,rl_obj_api);
         rl_clear(rl_mbox(s)); s->armed=0; s->magic=0; __sync_synchronize();
         if (s->gfxeng && s->pr_in_chain) pr_hub_unregister((uint8_t *)(uintptr_t)s->gfxeng,PR_HUB_SLOT_RL);
-        s->pr_in_chain=0; apply_recipe(0u); log_line("rl_off",s->idx); return;
+        s->pr_in_chain=0; apply_recipe(0u); rl_free_sd(s); log_line("rl_off",s->idx); return;
     }
-    uint32_t idx=(s->magic==RL_MAGIC && s->idx<RL_NUM_RECIPES)?s->idx:11u;
+    uint32_t prev_idx=(s->magic==RL_MAGIC)?s->idx:11u;
+    uint32_t prev_pack=(s->magic==RL_MAGIC && s->pack<RL_PACK_COUNT)?s->pack:RL_PACK_ALL;
+    rl_free_sd(s);
     for (unsigned i=0;i<sizeof(*s);i++) ((volatile uint8_t *)s)[i]=0;
-    s->idx=pe_guard(s,idx,1); s->magic=RL_MAGIC;
+    s->magic=RL_MAGIC;
+    rl_load_sd(s);
+    uint32_t total=rl_total_recipes(s);
+    s->pack=prev_pack;
+    uint32_t idx=(prev_idx<total)?prev_idx:(total>11u?11u:(total>1u?1u:0u));
+    s->idx=pe_guard(s,idx,1);
     static const uint8_t fp[16]={0x90,0xf8,0x31,0x32,0xb0,0xb5,0x05,0x46,0x00,0xaf,0x9b,0xb1,0xd0,0xf8,0x2c,0x32};
     s->pr_ok=picker_fp(rl_obj_api[1],fp,16);
-    if (!s->pr_ok) { s->magic=0; log_line("fp_fail",0); return; }
+    if (!s->pr_ok) { rl_free_sd(s); s->magic=0; log_line("fp_fail",0); return; }
     s->picker.wake_ok=picker_wake_init(rl_obj_api);
     s->picker.pb_ok=picker_playback_init(rl_obj_api);
     picker_env_init(&s->picker,rl_obj_api);
     uint8_t *ge=((uint8_t *(*)(void))(uintptr_t)rl_obj_api[0])();
     s->gfxeng=(uint32_t)(uintptr_t)ge;
     if (!ge || !pr_hub_register(ge,PR_HUB_SLOT_RL,(uint32_t)(uintptr_t)&rl_post_render_cb|1u)) {
-        s->magic=0; log_line("slot_fail",0); return;
+        rl_free_sd(s); s->magic=0; log_line("slot_fail",0); return;
     }
-    s->pr_in_chain=1; (void)astra_mbox_of(pr_hub_find(ge)); apply_recipe(s->idx); rl_open(); log_line("rl_on",s->idx);
+    s->pr_in_chain=1;
+    volatile struct astra_mbox *m=astra_mbox_of(pr_hub_find(ge));
+    if (m && m->rl_want_pack && (uint32_t)(m->rl_want_pack - 1u) < RL_PACK_COUNT) {
+        s->pack = (uint32_t)(m->rl_want_pack - 1u);
+        m->rl_want_pack = 0u;
+        uint32_t pos = rl_pack_len(s, s->pack) ? pe_guard_pack(s, s->pack, 1u, 1) : 0u;
+        s->idx = rl_pack_to_global(s, s->pack, pos);
+    }
+    apply_recipe(s->idx); rl_open(); log_line("rl_on",s->idx);
 }

@@ -184,3 +184,101 @@ int astra_pet_hat_unlocked(const struct astra_state *s, unsigned hat)
     default: return 0;
     }
 }
+
+/* ---------------- Persistent AstraUI Settings & Shooting Profiles (SD Root) ----------------
+ * Atomic TMP -> fsync -> renameat on writable Slot 1/2 FAT32/exFAT via pet_dir().
+ * Persists UI theme, HUD layout, Shutter Angle, Anamorphic, Guides, Matte, Clip Alert,
+ * Safe Guard, Fn slots, and Custom Buttons across battery pulls. Never auto-enables mods. */
+#define CFG_MAGIC   0x31435341u /* "ASC1" */
+#define CFG_VERSION 1u
+
+struct astra_cfg_file {
+    uint32_t magic, version;
+    uint32_t grid, waveform, red_frame, ev_meter, opacity;
+    uint32_t fn_slots[ASTRA_FN_SLOTS];
+    uint32_t custom_buttons[4];
+    uint32_t checksum;
+};
+_Static_assert(sizeof(struct astra_cfg_file) == 80u, "astra_cfg_file size");
+
+static uint32_t cfg_checksum(const struct astra_cfg_file *c)
+{
+    const uint8_t *b = (const uint8_t *)(const void *)c;
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0u; i < 76u; ++i) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+
+static const char cfg_names[4][14] = {
+    "ASTRA_CFG.DAT", "ASTRA_P1.DAT", "ASTRA_P2.DAT", "ASTRA_P3.DAT"
+};
+static const char *cfg_filename(unsigned profile)
+{
+    return cfg_names[profile < 4u ? profile : 0u];
+}
+
+int astra_cfg_load(struct astra_state *s, unsigned profile)
+{
+    if (!s || profile > 3u) return 0;
+    int dir = pet_dir();
+    if (dir < 0) return 0;
+    int ok = 0;
+    int fd = (int)cs_sc6(322, dir, (long)cfg_filename(profile), PET_NOFOLLOW | PET_NONBLOCK, 0, 0, 0);
+    if (fd >= 0) {
+        struct astra_cfg_file c;
+        long got = cs_sc3(3, fd, (long)&c, sizeof(c));
+        cs_sc3(6, fd, 0, 0);
+        if (got == (long)sizeof(c) && c.magic == CFG_MAGIC &&
+            c.version == CFG_VERSION && c.checksum == cfg_checksum(&c)) {
+            s->grid      = c.grid;
+            s->waveform  = c.waveform;
+            s->red_frame = c.red_frame;
+            s->ev_meter  = c.ev_meter;
+            s->opacity   = (c.opacity & ~(3u << 18)) | ((profile & 3u) << 18);
+            for (unsigned i = 0u; i < ASTRA_FN_SLOTS; ++i) s->fn_slots[i] = c.fn_slots[i];
+            for (unsigned i = 0u; i < 4u; ++i) s->custom_buttons[i] = c.custom_buttons[i];
+            ok = 1;
+        }
+    }
+    cs_sc3(6, dir, 0, 0);
+    return ok;
+}
+
+int astra_cfg_save(struct astra_state *s, unsigned profile)
+{
+    if (!s || profile > 3u || s->usb || s->recording) return 0;
+    int dir = pet_dir();
+    if (dir < 0) return 0;
+    int ok = 0;
+    int fd = (int)cs_sc6(322, dir, (long)"ASTRA_CFG.TMP",
+                         PET_WRONLY | PET_CREATE | PET_EXCL | PET_NOFOLLOW | PET_NONBLOCK, 0600, 0, 0);
+    if (fd >= 0) {
+        struct astra_cfg_file c;
+        c.magic     = CFG_MAGIC;
+        c.version   = CFG_VERSION;
+        c.grid      = s->grid;
+        c.waveform  = s->waveform;
+        c.red_frame = s->red_frame;
+        c.ev_meter  = s->ev_meter;
+        c.opacity   = (s->opacity & ~(3u << 18)) | ((profile & 3u) << 18);
+        for (unsigned i = 0u; i < ASTRA_FN_SLOTS; ++i) c.fn_slots[i] = s->fn_slots[i];
+        for (unsigned i = 0u; i < 4u; ++i) c.custom_buttons[i] = s->custom_buttons[i];
+        c.checksum  = cfg_checksum(&c);
+        ok = cs_sc3(4, fd, (long)&c, sizeof(c)) == (long)sizeof(c) && cs_sc3(118, fd, 0, 0) == 0;
+        cs_sc3(6, fd, 0, 0);
+        if (ok) {
+            ok = cs_sc6(329, dir, (long)"ASTRA_CFG.TMP", dir, (long)cfg_filename(profile), 0, 0) == 0;
+            if (ok) s->opacity = c.opacity;
+        }
+        if (!ok) cs_sc6(328, dir, (long)"ASTRA_CFG.TMP", 0, 0, 0, 0);
+    }
+    cs_sc3(6, dir, 0, 0);
+    return ok;
+}
+
+void astra_cfg_mark_dirty(struct astra_state *s)
+{
+    if (!s) return;
+    /* Persist quietly on next non-recording settings commit / OFF. */
+    (void)astra_cfg_save(s, 0u);
+}

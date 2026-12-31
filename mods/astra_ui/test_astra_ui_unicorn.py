@@ -110,7 +110,7 @@ class Machine:
         self.cmd = 0x05660000 + obj_delta
         self.now = 100
         self.mem = SelfMemory()
-        self.logs, self.rects, self.calls, self.forwarded = [], [], [], []
+        self.logs, self.rects, self.rect_colors, self.calls, self.forwarded = [], [], [], [], []
         self.ui_wakes = 0
         self.upm_ids = 0
         self.upm_disable = 0
@@ -362,11 +362,13 @@ class Machine:
         self.ret(0)
 
     def fill(self, *_):
+        c = self.u.reg_read(UC_ARM_REG_R1)
         r = self.u.reg_read(UC_ARM_REG_R2)
         x,y,w,h = struct.unpack('<hhhh', self.u.mem_read(r, 8))
         assert 0 <= x < 640 and 0 <= y < 480 and w > 0 and h > 0
         assert x+w <= 640 and y+h <= 480, (x,y,w,h)
         self.rects.append((x,y,w,h))
+        self.rect_colors.append(tuple(self.u.mem_read(c, 4)))
         self.ret()
 
     def input_return(self, *_):
@@ -451,12 +453,13 @@ class Machine:
             assert self.pet_fds[a][0] == b'dir'
             name = cstring(u, b)
             assert c & 0o100000 and c & 0o4000  # ARM O_NOFOLLOW | O_NONBLOCK
-            if name == b'ASTRA_PET.TMP':
+            is_tmp = name.endswith(b'.TMP')
+            if is_tmp:
                 assert c & 0o100 and c & 0o200 and c & 1
-            if name == b'ASTRA_PET.DAT' and name not in self.pet_disk: result = -2
-            elif name == b'ASTRA_PET.TMP' and name in self.pet_disk: result = -17
+            if not is_tmp and name not in self.pet_disk: result = -2
+            elif is_tmp and name in self.pet_disk: result = -17
             else:
-                if name == b'ASTRA_PET.TMP': self.pet_disk[name] = b''
+                if is_tmp: self.pet_disk[name] = b''
                 self.fd += 1; result = self.fd; self.pet_fds[result] = (name, 0)
         elif nr == 3:
             name, pos = self.pet_fds[a]
@@ -465,9 +468,10 @@ class Machine:
             if data: u.mem_write(b, data)
             self.pet_fds[a] = (name, pos+len(data)); result = len(data)
         elif nr == 329:
-            assert cstring(u, b) == b'ASTRA_PET.TMP'
-            assert cstring(u, u.reg_read(UC_ARM_REG_R3)) == b'ASTRA_PET.DAT'
-            self.pet_disk[b'ASTRA_PET.DAT'] = self.pet_disk.pop(b'ASTRA_PET.TMP'); result = 0
+            src_n = cstring(u, b)
+            dst_n = cstring(u, u.reg_read(UC_ARM_REG_R3))
+            assert src_n.endswith(b'.TMP') and dst_n.endswith(b'.DAT')
+            self.pet_disk[dst_n] = self.pet_disk.pop(src_n); result = 0
         elif nr == 328:
             self.pet_disk.pop(cstring(u, b), None); result = 0
         elif nr == 4:
@@ -616,9 +620,9 @@ def test_mod_adapter(m):
     assert m.read_state().mod_api == api
     # Self (AstraUI) is hidden; 3 visible mods in MODS tab (tab 3).
     assert m.call('astra_registry_count', m.state, 3) == 3
-    # Dynamic Video mod (OpenGate 6K) appears on Video tab (tab 0, row 12) and toggles directly!
-    assert m.call('astra_registry_count', m.state, 0) == 13
-    m.call('astra_registry_activate', m.state, 0, 12, 1)
+    # Dynamic Video mod (OpenGate 6K) appears on Video tab (tab 0, row 13) and toggles directly!
+    assert m.call('astra_registry_count', m.state, 0) == 14
+    m.call('astra_registry_activate', m.state, 0, 13, 1)
     assert enabled[1]
     # Dynamic Look mod (FilmSims) appears on Film/Look tab (tab 2, row 5) and toggles directly!
     assert m.call('astra_registry_count', m.state, 2) == 6
@@ -1263,8 +1267,8 @@ def test_core_bridge(m):
     assert m.call('astra_registry_count', m.state, 3) == 2
     assert item_info(3, 0)[:2] == ('OpenGate 6K', 'On')
     assert item_info(3, 1)[:2] == ('FilmSims', 'Off')
-    assert m.call('astra_registry_count', m.state, 0) == 13
-    assert item_info(0, 12)[:2] == ('OpenGate 6K', 'On')
+    assert m.call('astra_registry_count', m.state, 0) == 14
+    assert item_info(0, 13)[:2] == ('OpenGate 6K', 'On')
     assert m.call('astra_registry_count', m.state, 2) == 6
     assert item_info(2, 5)[:2] == ('FilmSims', 'Off')
 
@@ -1314,6 +1318,142 @@ def test_core_bridge(m):
     m.call('astra_life', 0)
 
 
+def test_cinema_pro_features(m):
+    """Verify Shutter Angle auto-sync, Anamorphic/Dual Guides/Matte, Clip Alert, Profiles, Quick Keys, Safe Guard."""
+    m.mount_table = b'/dev/mmcb1 /mnt/testcard exfat rw,noatime 0 0\n'
+    m.movie = 1
+    m.sony_vals[0x008] = 17  # 24p 100M
+    m.shutter_num, m.shutter_den = 1, 125
+    m.call('astra_life', 1)
+
+    # 1. Shutter Angle 180 deg selection & auto-sync stepping slower toward 1/50 via ProcId 0x15b
+    m.call('astra_registry_options', m.state, 0, 12, DATA + 0xa000)
+    s = m.read_state(); s.popup_count = 5; m.write_state(s)
+    assert m.call('astra_registry_select', m.state, 0, 12, 1) == 1
+    assert ((m.read_state().red_frame >> 12) & 7) == 1
+    m.now += 200
+    m.sony_set_calls.clear()
+    m.call('astra_post_render')
+    assert (0x15b, 0) in m.sony_set_calls, f'Expected shutter step slower toward 1/50, got {m.sony_set_calls}'
+
+    # Lock check at 1/50 @ 24p
+    m.shutter_num, m.shutter_den = 1, 50
+    m.now += 200
+    m.call('astra_post_render')
+    m.call('astra_shutter_angle_info', m.state, DATA + 0xa000, DATA + 0xa004)
+    deg_x10, locked = struct.unpack('<Ii', bytes(m.u.mem_read(DATA + 0xa000, 8)))
+    assert 1700 <= deg_x10 <= 1850 and locked == 1, (deg_x10, locked)
+
+    # 2. Dual Aspect Guide (2.39+9:16), Matte 95%, Anamorphic 1.5x, Clip Alert Border
+    s = m.read_state()
+    s.grid = (7 << 8) | (3 << 12) | (2 << 16)
+    s.waveform = 1 | (2 << 12)
+    s.valid |= 128  # ASTRA_VALID_WAVE
+    for i in range(48): s.wave[i] = 40
+    s.wave[0] = 240; s.wave[47] = 240
+    m.write_state(s)
+    m.rects.clear(); m.rect_colors.clear()
+    m.call('astra_draw', m.state, CANVAS, m.obj + 0x812344)
+    assert 100 < len(m.rects) < 1900, f'Unexpected rect count {len(m.rects)}'
+    colors = set(m.rect_colors)
+    assert (232, 58, 54, 255) in colors, 'Missing red highlight-clip border'
+    assert (56, 189, 248, 255) in colors, 'Missing cyan shadow-crush border'
+    assert (245, 158, 11, 210) in colors, 'Missing amber dual-aspect guide line'
+    assert (6, 8, 11, 242) in colors, 'Missing 95% matte mask fill'
+
+    # 3. Profile Save / Reset / Reload round-trip (ASTRA_P1.DAT)
+    assert m.call('astra_cfg_save', m.state, 1) == 1
+    assert b'ASTRA_P1.DAT' in m.pet_disk
+    saved_grid, saved_wave, saved_rf = s.grid, s.waveform, s.red_frame
+    m.call('astra_registry_init', m.state)
+    assert m.read_state().grid == 0
+    assert m.call('astra_cfg_load', m.state, 1) == 1
+    s2 = m.read_state()
+    assert s2.grid == saved_grid and s2.waveform == saved_wave and s2.red_frame == saved_rf
+
+    # 4. Quick Key activation (Shutter Angle cycle via ASTRA_QUICK_BIND | 5)
+    m.call('astra_registry_activate_binding', m.state, 0x40000005)
+    assert ((m.read_state().red_frame >> 12) & 7) == 2
+
+    # 5. Safe-Mode Conflict Guard: OpenGate + 6K / RawFilm / FilmSims+Arri / PreCap+Bracket
+    api = DATA + 0xb400
+    funcs = [STOP + 0x400 + 0x10 * i for i in range(6)]
+    mods = [
+        (b'OpenGate7M3', 1), (b'Sixk2430', 0), (b'RawFilm', 0),
+        (b'FilmSims3D', 1), (b'ArriCurves', 0), (b'PreCapture', 1), (b'BracketLab', 0),
+    ]
+    toggles = []
+    def p_cnt(*_): m.ret(len(mods))
+    def p_inf(*_):
+        idx, out = m.u.reg_read(UC_ARM_REG_R0), m.u.reg_read(UC_ARM_REG_R1)
+        if idx >= len(mods): m.ret(0); return
+        m.u.mem_write(out, struct.pack('<32sII', mods[idx][0], mods[idx][1], 0)); m.ret(1)
+    def p_sub(*_): m.ret(0)
+    def p_tog(*_): toggles.append(m.u.reg_read(UC_ARM_REG_R0)); m.ret(1)
+    def p_set(*_): m.ret(0)
+    def p_act(*_): m.ret(0)
+    for addr, fn in zip(funcs, (p_cnt, p_inf, p_sub, p_tog, p_set, p_act)):
+        m.u.hook_add(UC_HOOK_CODE, fn, begin=addr, end=addr + 1)
+    m.u.mem_write(api, struct.pack('<9I', 0x31504141, 1, 36, *(x | 1 for x in funcs)))
+    assert m.call('astra_registry_bind', m.state, api) == 1
+    for idx in (1, 2, 4, 6):
+        assert m.call('astra_conflict_check', m.state, idx, DATA + 0xa000) == 1
+    m.call('astra_registry_activate_binding', m.state, 0x80000002)  # try enabling Sixk2430
+    assert toggles == [], f'Safe Guard failed to block Sixk2430: {toggles}'
+    assert m.call('astra_active_warning', m.state, DATA + 0xa000) == 1
+
+    # 6. Film Preset Pack Submenu: Look -> Film Sims 3D -> Pack Submenu -> Choose Pack -> Live Picker
+    mods2 = [
+        (b'Film Sims 3D', 0),
+        (b'Recipe Lab', 0),
+    ]
+    act_log = []
+    def p2_cnt(*_): m.ret(len(mods2))
+    def p2_inf(*_):
+        idx, out = m.u.reg_read(UC_ARM_REG_R0), m.u.reg_read(UC_ARM_REG_R1)
+        if idx >= len(mods2): m.ret(0); return
+        m.u.mem_write(out, struct.pack('<32sII', mods2[idx][0], mods2[idx][1] | 2, 0)); m.ret(1)
+    def p2_act(*_):
+        idx = m.u.reg_read(UC_ARM_REG_R0)
+        act_log.append(idx)
+        mods2[idx] = (mods2[idx][0], 0 if mods2[idx][1] else 1)
+        m.ret(1)
+    api2 = DATA + 0xb500
+    funcs2 = [STOP + 0x480 + 0x10 * i for i in range(6)]
+    for addr, fn in zip(funcs2, (p2_cnt, p2_inf, p_sub, p_tog, p_set, p2_act)):
+        m.u.hook_add(UC_HOOK_CODE, fn, begin=addr, end=addr + 1)
+    m.u.mem_write(api2, struct.pack('<9I', 0x31504141, 1, 36, *(x | 1 for x in funcs2)))
+    assert m.call('astra_registry_bind', m.state, api2) == 1
+
+    # Open Look tab (tab=2), select Film Sims 3D (row=5) -> enters ASTRA_POP_PACK (popup=5)
+    m.u.mem_write(m.state + 0, struct.pack('<III', 1, 2, 5))
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER -> Pack Submenu
+    sp = m.read_state()
+    assert sp.popup == 5 and sp.popup_row == 2 and sp.popup_count == 8, (sp.popup, sp.popup_row, sp.popup_count)
+    # Render Pack Submenu and verify fillRect budget <= 1900
+    m.rects.clear()
+    m.call('astra_post_render')
+    assert 50 < len(m.rects) <= 1900, f'Pack submenu rect count out of range: {len(m.rects)}'
+    # Move down to Pack 1 ("Cinema & ARRI") and select it -> sets fs3d_want_pack=2 and activates Film Sims 3D
+    m.call('astra_menu_navigate', m.state, 0x15010080, 0)  # DOWN -> sel=1
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER -> enable pack 1 + exit menu
+    assert act_log == [0], f'Expected Film Sims 3D action call, got {act_log}'
+    assert m.read_state().view == 0 and m.read_state().popup == 0
+    hub = struct.unpack('<I', m.u.mem_read(GE + 0x22c, 4))[0] - 0x41
+    assert m.u.mem_read(hub + 0x200 + 130, 1)[0] == 2, 'Expected fs3d_want_pack == 2 (Cinema & ARRI)'
+    # Re-open Film Sims 3D now that it's ON -> should include "Turn Off" as last row (count == 9)
+    m.u.mem_write(m.state + 0, struct.pack('<III', 1, 2, 5))
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)
+    sp2 = m.read_state()
+    assert sp2.popup == 5 and sp2.popup_count == 9, (sp2.popup, sp2.popup_count)
+    # Select Turn Off (index 8) -> disables mod cleanly
+    assert m.call('astra_pack_select', m.state, 8) == 1
+    assert act_log == [0, 0] and mods2[0][1] == 0
+
+    m.call('astra_life', 0)
+    assert b'ASTRA_CFG.DAT' in m.pet_disk
+    print('PASS AstraUI Cinema Pro + Film Pack Submenu suite')
+
 if __name__ == '__main__':
     for delta in (0, 0x01000000, 0x0606d000 - REF_BASE):
         test_loader_jumps(delta)
@@ -1332,6 +1472,7 @@ if __name__ == '__main__':
     test_menu_and_pet(Machine())
     test_stop_meter_about_and_stock_menu(Machine())
     test_pet_moods_hats_usb_and_cameos(Machine())
+    test_cinema_pro_features(Machine())
     test_mod_adapter(Machine())
     test_core_bridge(Machine())
     print('PASS private mod adapter, live MLCR v2 core.bin bridge, sub-option cfg_cb, toggle, and self-protection')

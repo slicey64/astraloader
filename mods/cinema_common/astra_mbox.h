@@ -4,6 +4,16 @@
 #define ASTRA_MBOX_OFF 0x200u
 #define ASTRA_MBOX_MAGIC 0x31545341u
 #define ASTRA_MBOX_INIT 0x4153494eu
+/* Pack metadata returned dynamically by FilmSims3D / RecipeLab over AST1. */
+#define ASTRA_PACK_FLAG_SD  1u
+#define ASTRA_PACK_FLAG_ALL 2u
+struct astra_pack_info {
+    char name[24];
+    char desc[44];
+    uint16_t count;
+    uint16_t flags;
+};
+
 /* Shared little-endian ABI. Function pointers are Thumb addresses and are
  * valid only while their owning mod is published and the UI thread is active. */
 struct astra_mbox {
@@ -22,6 +32,11 @@ struct astra_mbox {
     uint32_t rl_open_fn, rl_set_fn;
     uint8_t og_on, og_live, og_dsq_want, og_via6k;
     uint8_t fc_on, fc_palette, fc_legend, pad1;
+    /* Pack-based film preset extension (v1 backwards-compatible, zero-init). */
+    uint8_t fs3d_pack_idx, fs3d_pack_count, fs3d_want_pack, fs3d_pack_flags;
+    uint32_t fs3d_pack_info_fn, fs3d_set_pack_fn;
+    uint8_t rl_pack_idx, rl_pack_count, rl_want_pack, rl_pack_flags;
+    uint32_t rl_pack_info_fn, rl_set_pack_fn;
 };
 _Static_assert(sizeof(struct astra_mbox)<=0x200u, "AST1 overflow");
 static inline volatile struct astra_mbox *astra_mbox_find(volatile void *hub)

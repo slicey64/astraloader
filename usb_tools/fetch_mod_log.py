@@ -22,7 +22,7 @@ import traceback
 ROOT = Path(__file__).resolve().parent
 DEFAULT_REPO = ROOT
 DEFAULT_OUT = ROOT / "camera_logs"
-DEFAULT_PATHS = ('/tmp_bt/mlv2/receipt', '/tmp_bt/mods/mod_loader.log', '/tmp_bt/mods/ui_inval_test.log', '/tmp_bt/mods/ui_gate_test.log', '/tmp_bt/mods/key_log.log', '/tmp_bt/mods/astra_ui.log', '/tmp_bt/mods/telemetry_probe.log', '/tmp_bt/mods/film_sims_3d.log', '/tmp_bt/mods/recipe_lab.log', '/tmp_bt/mods/opengate_7m3.log', '/tmp_bt/mods/false_color.log', '/tmp_bt/mods/pro_422_advanced.log', '/tmp_bt/mods/xavc_si.log', '/tmp_bt/mods/cine_clean_nr.log', '/tmp_bt/mods/sixk_2430.log', '/tmp_bt/mods/face_120p.log', '/tmp_bt/mods/arrivederci.log', '/tmp_bt/mods/no_tv_nag.log')
+DEFAULT_PATHS = ('/tmp_bt/mlv2/receipt', '/tmp_bt/mods/mod_loader.log', '/tmp_bt/mods/ui_inval_test.log', '/tmp_bt/mods/ui_gate_test.log', '/tmp_bt/mods/key_log.log', '/tmp_bt/mods/astra_ui.log', '/tmp_bt/mods/telemetry_probe.log', '/tmp_bt/mods/film_sims_3d.log', '/tmp_bt/mods/recipe_lab.log', '/tmp_bt/mods/opengate_7m3.log', '/tmp_bt/mods/false_color.log', '/tmp_bt/mods/pro_422_advanced.log', '/tmp_bt/mods/xavc_si.log', '/tmp_bt/mods/photo_color_fix.log', '/tmp_bt/mods/bracket_lab.log', '/tmp_bt/mods/sixk_2430.log', '/tmp_bt/mods/face_120p.log', '/tmp_bt/mods/arrivederci.log', '/tmp_bt/mods/no_tv_nag.log')
 
 
 def load_runner(repo_dir: Path):

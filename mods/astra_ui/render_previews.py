@@ -197,6 +197,16 @@ int main(int argc, char **argv)
     snprintf(path,sizeof(path),"%s/usb_polar_white.txt",dir); dump(path,&s);
     s.usb=0u;
 
+    /* Film Sims 3D & Recipe Lab Pack Submenu previews */
+    s.view=ASTRA_MENU; s.tab=ASTRA_LOOK; s.row=5u; s.rail_focus=0u; s.rail_tab=ASTRA_LOOK;
+    s.opacity=2u | (ASTRA_THEME_OBSIDIAN << 8);
+    s.popup=ASTRA_POP_PACK; s.popup_tab=ASTRA_LOOK; s.popup_row=2u; s.popup_count=8u;
+    s.popup_sel=0u; s.popup_first=0u;
+    snprintf(path,sizeof(path),"%s/pack_filmsims.txt",dir); dump(path,&s);
+
+    s.popup_row=1u; s.popup_count=8u; s.popup_sel=1u; s.popup_first=0u;
+    snprintf(path,sizeof(path),"%s/pack_recipelab.txt",dir); dump(path,&s);
+
     /* Empty Mods tab + Card-almost-full sidebar cameo preview */
     s.view=ASTRA_MENU; s.tab=ASTRA_MODS; s.popup=0u; s.mod_api=0;
     s.battery_pct=84; s.pet_style=0u | (0u << 4) | (0u << 8);
@@ -307,7 +317,7 @@ def main():
             ('menu_look', None), ('rail_popout', None), ('category_popup', None),
             ('polar_white', None), ('liquid_glass', full_bg), ('tamagotchi', None),
             ('about', None), ('usb_obsidian', None), ('usb_polar_white', None),
-            ('empty_mods', None),
+            ('empty_mods', None), ('pack_filmsims', None), ('pack_recipelab', None),
         ]
         # Overlay the actual ARM pickers' emitted rectangles on the host Astra renderer.
         import importlib.util

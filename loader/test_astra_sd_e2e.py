@@ -256,6 +256,13 @@ int main(int argc, char **argv) {{
         printf("rc=%d slot=%d mode=%d mods=%u cfg=%d\\n", rc, res.slot_id, res.mode, res.mods_staged, res.has_auto_cfg);
         return rc;
     }}
+    if (argc == 8 && strcmp(argv[1], "stage_ext") == 0) {{
+        struct asd_result res;
+        int rc = asd_stage_dual_slot_ext(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], &sc, &res);
+        printf("rc=%d slot=%d mode=%d mods=%u luts=%u presets=%u cfg=%d\\n",
+               rc, res.slot_id, res.mode, res.mods_staged, res.luts_staged, res.presets_staged, res.has_auto_cfg);
+        return rc;
+    }}
     if (argc == 4 && strcmp(argv[1], "present") == 0) {{
         int ok = asd_check_present(argv[2], 0, argv[3][0] - '0', &sc);
         printf("present=%d\\n", ok);
@@ -339,6 +346,65 @@ int main(int argc, char **argv) {{
         assert subprocess.run([str(driver_bin), "present", str(s2_tar), "2"]).returncode == 0
         assert subprocess.run([str(driver_bin), "present", str(t / "missing_s1"), "1"]).returncode == 1
         print("  [PASS] Hot-eject presence checks verified for loose /MODS/ and legacy MLV2.TAR")
+
+        # (g) Extended dual-slot staging: SD:/LUTS/ (.cube, .lut, .zplook) + SD:/PRESETS/ (.preset, .cfg, .ini, .txt)
+        cube_bytes = b"TITLE \"Warm Cine\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"
+        lut_bytes = b"LUT_3D_SIZE 2\n0.0 0.0 0.0\n0.9 0.1 0.0\n0.0 0.9 0.1\n0.9 0.9 0.1\n0.0 0.1 0.9\n0.9 0.1 0.9\n0.1 0.9 0.9\n1.0 1.0 1.0\n"
+        zpl_bytes = b"ZPLOOK01" + b"\x00" * 64
+        preset_bytes = b"name = My Street\nstyle = Portrait\ncon = +1\nsat = -1\nwb = 5600K\nab = A2\ngm = G1\ndro = Lv3\n"
+        cfg_p_bytes = b"[Custom Warm]\nstyle = Standard\nab = A3\n"
+
+        ext_exfat = t / "ext_slot1_exfat.img"
+        make_exfat_image(ext_exfat, {}, subdirs={
+            "MODS": mods_dir_files,
+            "LUTS": {
+                "WarmCine.cube": cube_bytes,
+                "CoolFade.lut": lut_bytes,
+                "CustomLook.zplook": zpl_bytes,
+                "ignore.jpg": b"not a lut",
+            },
+            "PRESETS": {
+                "street.preset": preset_bytes,
+                "pack.cfg": cfg_p_bytes,
+                "ignore.bin": b"not a preset",
+            },
+        }, no_fat_chain=True)
+        out_m = t / "ext_mods"; out_m.mkdir()
+        out_l = t / "ext_luts"; out_l.mkdir()
+        out_p = t / "ext_presets"; out_p.mkdir()
+        r = subprocess.run([
+            str(driver_bin), "stage_ext",
+            str(ext_exfat), str(t / "missing_s2"),
+            str(out_m), str(t / "ext_auto.cfg"), str(out_l), str(out_p),
+        ], capture_output=True, text=True)
+        assert r.returncode == 0 and "slot=1 mode=1 mods=12 luts=3 presets=2 cfg=1" in r.stdout, f"Ext exFAT failed: {r.returncode} {r.stdout}"
+        assert (out_l / "WarmCine.cube").read_bytes() == cube_bytes
+        assert (out_l / "CoolFade.lut").read_bytes() == lut_bytes
+        assert (out_l / "CustomLook.zplook").read_bytes() == zpl_bytes
+        assert not (out_l / "ignore.jpg").exists()
+        assert (out_p / "street.preset").read_bytes() == preset_bytes
+        assert (out_p / "pack.cfg").read_bytes() == cfg_p_bytes
+        assert not (out_p / "ignore.bin").exists()
+
+        # Also test FAT32 Slot 2 fallback with SD:/LUTS/ + SD:/PRESETS/
+        ext_fat32 = t / "ext_slot2_fat32.img"
+        make_fat32_image(ext_fat32, {}, subdirs={
+            "MODS": real_mods,
+            "LUTS": {"Daylight.cube": cube_bytes},
+            "PRESETS": {"film.ini": cfg_p_bytes},
+        })
+        out_m2 = t / "ext2_mods"; out_m2.mkdir()
+        out_l2 = t / "ext2_luts"; out_l2.mkdir()
+        out_p2 = t / "ext2_presets"; out_p2.mkdir()
+        r = subprocess.run([
+            str(driver_bin), "stage_ext",
+            str(t / "missing_s1"), str(ext_fat32),
+            str(out_m2), str(t / "ext2_auto.cfg"), str(out_l2), str(out_p2),
+        ], capture_output=True, text=True)
+        assert r.returncode == 0 and "slot=2 mode=1 mods=12 luts=1 presets=1" in r.stdout, f"Ext FAT32 failed: {r.returncode} {r.stdout}"
+        assert (out_l2 / "Daylight.cube").read_bytes() == cube_bytes
+        assert (out_p2 / "film.ini").read_bytes() == cfg_p_bytes
+        print("  [PASS] Extended dual-slot SD:/LUTS/ (.cube/.lut/.zplook) + SD:/PRESETS/ (.preset/.cfg/.ini) on exFAT & FAT32")
 
     driver_c.unlink(missing_ok=True)
     driver_bin.unlink(missing_ok=True)

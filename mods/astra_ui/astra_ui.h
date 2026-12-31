@@ -94,22 +94,32 @@ struct astra_state {
 
 /* Packed sub-options stored in upper bits of existing uint32_t state fields
  * so struct astra_state retains its exact binary layout and ABI. */
-#define ASTRA_GRID_MODE(s)    ((s)->grid & 3u)
-#define ASTRA_ASPECT_GUIDE(s) (((s)->grid >> 8) & 7u)
-#define ASTRA_WAVE_ON(s)      ((s)->waveform & 1u)
-#define ASTRA_SAFE_AREA(s)    (((s)->waveform >> 8) & 3u)
-#define ASTRA_TALLY_ON(s)     ((s)->red_frame & 1u)
-#define ASTRA_TALLY_STYLE(s)  (((s)->red_frame >> 8) & 3u)
-#define ASTRA_STOP_METER_ON(s) ((s)->ev_meter & 1u)
-#define ASTRA_CENTER_MARK(s)  (((s)->ev_meter >> 8) & 3u)
-#define ASTRA_HUD_OPACITY(s)  ((s)->opacity & 3u)
-#define ASTRA_THEME(s)        (((s)->opacity >> 8) & 7u)
-#define ASTRA_CUSTOM_ACC(s)   (((s)->opacity >> 12) & 7u)
-#define ASTRA_USB_STOCK(s)    (((s)->opacity >> 16) & 1u)
-#define ASTRA_USB_CUSTOM_ON(s) (!ASTRA_USB_STOCK(s))
-#define ASTRA_PET_SPECIES(s)  ((s)->pet_style & 3u)
-#define ASTRA_PET_COLOR(s)    ((((s)->pet_style >> 4) & 7u) < 5u ? (((s)->pet_style >> 4) & 7u) : 0u)
-#define ASTRA_PET_HAT(s)      ((((s)->pet_style >> 8) & 7u) < 7u ? (((s)->pet_style >> 8) & 7u) : 0u)
+#define ASTRA_GRID_MODE(s)      ((s)->grid & 3u)
+#define ASTRA_ASPECT_GUIDE(s)   (((s)->grid >> 8) & 7u)
+#define ASTRA_MATTE_OPACITY(s)  (((s)->grid >> 12) & 3u) /* 0=65%, 1=Lines, 2=40%, 3=95% */
+#define ASTRA_ANAMORPHIC(s)     ((((s)->grid >> 16) & 7u) < 5u ? (((s)->grid >> 16) & 7u) : 0u)
+#define ASTRA_WAVE_ON(s)        ((s)->waveform & 1u)
+#define ASTRA_SAFE_AREA(s)      (((s)->waveform >> 8) & 3u)
+#define ASTRA_CLIP_ALERT(s)     ((((s)->waveform >> 12) & 3u) < 3u ? (((s)->waveform >> 12) & 3u) : 0u)
+#define ASTRA_TALLY_ON(s)       ((s)->red_frame & 1u)
+#define ASTRA_TALLY_STYLE(s)    (((s)->red_frame >> 8) & 3u)
+#define ASTRA_SHUTTER_ANGLE(s)  ((((s)->red_frame >> 12) & 7u) < 5u ? (((s)->red_frame >> 12) & 7u) : 0u)
+#define ASTRA_STOP_METER_ON(s)  ((s)->ev_meter & 1u)
+#define ASTRA_CENTER_MARK(s)    (((s)->ev_meter >> 8) & 3u)
+#define ASTRA_HUD_OPACITY(s)    ((s)->opacity & 3u)
+#define ASTRA_THEME(s)          (((s)->opacity >> 8) & 7u)
+#define ASTRA_CUSTOM_ACC(s)     (((s)->opacity >> 12) & 7u)
+#define ASTRA_USB_STOCK(s)      (((s)->opacity >> 16) & 1u)
+#define ASTRA_USB_CUSTOM_ON(s)  (!ASTRA_USB_STOCK(s))
+#define ASTRA_SAFE_GUARD_OFF(s) (((s)->opacity >> 17) & 1u)
+#define ASTRA_SAFE_GUARD_ON(s)  (!ASTRA_SAFE_GUARD_OFF(s))
+#define ASTRA_ACTIVE_PROFILE(s) (((s)->opacity >> 18) & 3u)
+#define ASTRA_PET_SPECIES(s)    ((s)->pet_style & 3u)
+#define ASTRA_PET_COLOR(s)      ((((s)->pet_style >> 4) & 7u) < 5u ? (((s)->pet_style >> 4) & 7u) : 0u)
+#define ASTRA_PET_HAT(s)        ((((s)->pet_style >> 8) & 7u) < 7u ? (((s)->pet_style >> 8) & 7u) : 0u)
+
+#define ASTRA_QUICK_BIND        0x40000000u
+#define ASTRA_QUICK_COUNT       7u
 
 /* Live Tamagotchi mood, transfer, clock, and mod-hat status flags. */
 enum {
@@ -146,10 +156,12 @@ enum {
 #define ASTRA_POP_ROWS 6u
 #define ASTRA_POP_Y 120u
 #define ASTRA_POP_H 60u
+#define ASTRA_PACK_ROWS 4u
+#define ASTRA_PACK_H 90u
 #define ASTRA_PET_ROWS 5u
 #define ASTRA_PET_Y 120u
 #define ASTRA_PET_H 60u
-enum { ASTRA_POP_NONE, ASTRA_POP_GROUP, ASTRA_POP_OPTIONS, ASTRA_POP_PET, ASTRA_POP_ABOUT };
+enum { ASTRA_POP_NONE, ASTRA_POP_GROUP, ASTRA_POP_OPTIONS, ASTRA_POP_PET, ASTRA_POP_ABOUT, ASTRA_POP_PACK };
 enum { ASTRA_ANIM_NONE, ASTRA_ANIM_FOCUS, ASTRA_ANIM_POP, ASTRA_ANIM_RAIL };
 
 /* Implemented by the lifecycle/renderer and input modules. */
@@ -185,6 +197,12 @@ void astra_menu_back(struct astra_state *s);
 void astra_menu_exit(struct astra_state *s);
 void astra_open_stock_menu(struct astra_state *s);
 int astra_registry_open_picker(struct astra_state *s,unsigned row);
+unsigned astra_pack_count(const struct astra_state *s, unsigned kind);
+int astra_pack_item(const struct astra_state *s, unsigned kind, unsigned index,
+                    char name[24], char desc[44], char badge[16],
+                    int *is_active, int *is_empty);
+int astra_pack_open_menu(struct astra_state *s, unsigned tab, unsigned row);
+int astra_pack_select(struct astra_state *s, unsigned index);
 void astra_menu_reset(struct astra_state *s);
 void astra_menu_frame(struct astra_state *s, uint32_t now);
 void astra_menu_after_draw(struct astra_state *s);
@@ -197,4 +215,12 @@ void astra_usb_on_connect(struct astra_state *s, uint32_t now);
 void astra_telemetry_poll_usb(struct astra_state *s, uint32_t now);
 void astra_pet_save(struct astra_state *s, uint32_t now, int force);
 void astra_pet_load(struct astra_state *s, uint32_t now);
+int astra_cfg_load(struct astra_state *s, unsigned profile);
+int astra_cfg_save(struct astra_state *s, unsigned profile);
+void astra_cfg_mark_dirty(struct astra_state *s);
+int astra_conflict_check(const struct astra_state *s, unsigned mod_index, char out[32]);
+int astra_active_warning(const struct astra_state *s, char out[36]);
+void astra_shutter_angle_info(const struct astra_state *s, unsigned *deg_x10, int *locked);
+void astra_telemetry_note_conflict(struct astra_state *s, const char *msg);
+int astra_telemetry_conflict_toast(const struct astra_state *s, char out[36]);
 #endif

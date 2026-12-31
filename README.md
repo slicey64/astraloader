@@ -23,15 +23,16 @@ please note, this is a work in progress. this isn't finished, so things may chan
 
 | Mod | Category | Summary |
 |---|---|---|
-| `AstraUI.mod` | UI / OS | Full-screen 60 Hz cinema HUD (Live View, Swiss-minimal Menu, `Fn` drawer, live Sony histogram, taller EV meter, themes, custom USB Connected screen & Tamagotchi) |
+| `AstraUI.mod` | UI / OS | Full-screen 60 Hz cinema HUD & Swiss-minimal Menu (`Fn` drawer, Shutter Angle `180°/90°/360°/172.8°` auto-sync, Anamorphic `1.33x–2.0x` + dual aspect guides + dimmed matte masks, live histogram with highlight/shadow clip alerts, Safe-Mode conflict guard, native `C1/C2/C3/AEL` quick actions, Film Preset Pack submenu, SD-persisted config & 3 shooting profiles, themes, custom USB Connected screen & Tamagotchi) |
 | `OpenGate7M3.mod` | Video | Full-sensor 3:2 Open Gate video recording + Top/Centred desqueeze HUD sync |
-| `FilmSims3D.mod` | Color / Look | 57 custom 3D LUT film simulations with live overlay picker |
-| `RecipeLab.mod` | Color / Look | 77 film recipe presets with live overlay picker |
+| `FilmSims3D.mod` | Color / Look | Hardware 3D LUT film simulations organized into curated packs (Fuji, Cinema & ARRI, Sony, Ricoh GR, Leica & Hassy, Lumix & Pentax) + SD card `.cube`/`.lut`/`.zplook` pack support |
+| `RecipeLab.mod` | Color / Look | Photo film recipes organized into curated packs (Fuji, Kodak, Cinema & GR, Leica & Sony, Ilford B&W, Classic Color) + SD card custom preset support |
+| `BracketLab.mod` | Photo | Hookless HDR exposure bracketing (3/5/7 shots, auto-restores exposure), intervalometer (2s–60s), and remote self-timer triggered from C1/C2/C3/Trash |
 | `FalseColor.mod` | Monitoring | Exposure false-color overlay |
 | `Face120p.mod` | Autofocus | Face/Eye AF in 120p slow-motion |
 | `Pro422Advanced.mod` | Video | 4:2:2 / high-bitrate codec tables |
 | `XavcSI.mod` | Video | All-Intra (XAVC S-I) recording mode |
-| `CineCleanNR.mod` | Video | Reduced internal video noise reduction |
+| `PhotoColorFix.mod` | Utility | Auto-on repair for pink/green-tinted photos left by older `CineCleanNR.mod` (resets saved DFENR byte `0x64340d14` to stock `0`, 0 hooks, 0 threads) |
 | `Sixk2430.mod` | Video | 6K 24p/30p video modes |
 | `ArriCurves.mod` | Color / Look | ARRI-style log/tone curves |
 | `NoTvNag.mod` | Utility | Suppresses NTSC/PAL selector nag |
@@ -43,7 +44,43 @@ please note, this is a work in progress. this isn't finished, so things may chan
 | `PreCapture.mod` | Photo | Pre-shutter burst buffering |
 | `RawFilm.mod` | Video | Raw film capture pipeline |
 
-All 19 staged `.mod` binaries pass offline ARMv7 Thumb zero-VFP/NEON, relocation, and cross-mod SMOD hook audits (0 hook conflicts).
+All 20 staged `.mod` binaries pass offline ARMv7 Thumb zero-VFP/NEON, relocation, and cross-mod SMOD hook audits (13 unique hooks, 0 conflicts).
+
+---
+
+## Adding mods/presets/LUTs
+
+In order to add new `.mod` files to the loader that aren't included or are personally created for your own use, all you have to do is add the `.mod` files into the existing `SD:/MODS` folder on the root of your SD card. To adjust what mods auto-start at boot, edit `SD:/MODS/AUTO.CFG` with a one-word file name per line. 
+
+Adding 3D/1D LUTs is as simple as placing them in the `SD:/LUTS` or `SD:/MODS/LUTS` folder on your SD card. AstraLoader supports `.cube`, `.LUT`, and `.zplook` file extensions. It is limited to 16 files at 2MB max each. If the LUT has a title name embedded, it reads that name instead of the filename.
+
+Photo presets can be added under `SD:/PRESETS` or `SD:/MODS/PRESETS`. For now, the supported file extensions are `.preset`, `.cfg`, `.ini`, or `.txt`. Max of 16 files at 32kb each, or 32 total custom presets. This can be modified later down the line, but there are plenty included for now. For creating your own custom preset, here's a sample:
+
+```ini
+[Warm Street]
+style = Portrait       # Standard, Vivid, Neutral, Portrait, Landscape, BW, Clear, Deep, Light, Sunset, Night, Autumn, Sepia
+con = -1               # -3 to +3
+sat = +1               # -3 to +3
+sharp = 0              # -3 to +3
+wb = 5600K             # AWB, Keep, Daylight, Cloudy, Shade, Tungsten, or 2500–9900
+ab = A2                # A0–A7 / B1–B7 or -7..+7
+gm = G1                # G0–G7 / M1–M7 or -7..+7
+dro = Lv2              # Off, Auto, or Lv1–Lv5
+pe = Off               # Off (0) or 1–13 (skipped automatically if FilmSims3D is active)
+```
+
+The UI automatically writes `ASTRA_CFG.DAT` as a saved profile directly to your SD card so the settings survive battery pulls, and can be transferred between cameras or backed-up. 
+
+## Key AstraUI & Companion Features
+
+- **Shutter Angle & Auto-Sync:** Choose `180°`, `90°`, `360°`, or `172.8°` in **Video -> Shutter angle** to display live shutter angle on the HUD and automatically step shutter speed when switching frame rates (`24p / 30p / 60p / 120p`), pausing during recording and yielding to manual dial overrides.
+- **Anamorphic, Dual Aspect Guides & Dimmed Matte Masks:** Configure `1.33x / 1.5x / 1.8x / 2.0x` desqueeze guides, simultaneous dual-deliverable frame guides (`16:9+9:16`, `2.39+4:5`, `2.39+9:16`), and letterbox/pillarbox matte opacity (`40% / 65% / 95% / Lines`) in **Setup -> Assist**.
+- **Histogram Clipping & Shadow-Crush Alert:** Highlight clipped top bins in red and crushed shadow bins in cyan right on the live 48-bin histogram—plus optional 3 px top/bottom live-view border alerts without distorting the panel LUT.
+- **Pack-Based Film Presets (POC):** Opening **Film Sims 3D** or **Recipe Lab** from **Look** or **Mods** opens a dedicated pack submenu with pack names, short descriptions, and look counts so you only flip through a focused pack (`4–21` looks) instead of all 57/77 entries at once, with **Up/Down** hopping packs live.
+- **Safe-Mode Conflict Guard:** Live warning banner and toggle guard in **Setup -> System** that blocks known mutually-exclusive combinations (`OpenGate` vs `6K`/`RawFilm`, `6K` vs `Pro 422`/`XAVC S-I`/`RawFilm`, `FilmSims3D` vs `ArriCurves`, `PreCapture` vs `BracketLab`, and `RawFilm` at `>= 50p`).
+- **Native Custom Key Quick Actions:** Bind `C1`, `C2`, `C3`, `AEL`, or any `Fn` drawer slot in **Setup -> Keys** to one-tap actions (`Next Film Look`, `Film Picker`, `Next Recipe`, `Recipe Picker`, `Shutter Angle`, `Anamorphic`, `Clip Alert`), any mod toggle, or any AstraUI setting.
+- **Persistent Config & Shooting Profiles:** Automatically saves AstraUI settings (`ASTRA_CFG.DAT`) and 3 user profiles (`ASTRA_P1.DAT`–`ASTRA_P3.DAT`) to your SD card across battery pulls without ever auto-enabling experimental mods.
+- **Bracket Lab (`BracketLab.mod`):** Hookless HDR exposure bracketing (`±1.0` to `±3.0 EV`, 3/5/7 shots in both P/A/S and Manual+Fixed ISO), intervalometer (`2s–60s`, 3 to Unlimited shots), and self-timer (`2s / 5s / 10s`), with instant mid-run cancel and guaranteed exposure restore.
 
 ---
 
@@ -52,6 +89,10 @@ All 19 staged `.mod` binaries pass offline ARMv7 Thumb zero-VFP/NEON, relocation
 | Video Live View | Photo Live View |
 |---|---|
 | ![Video Live View](docs/previews/preview_live_video.png) | ![Photo Live View](docs/previews/preview_live_photo.png) |
+
+| Film Sims 3D Pack Submenu | Recipe Lab Pack Submenu |
+|---|---|
+| ![Film Sims Pack Submenu](docs/previews/preview_pack_filmsims.png) | ![Recipe Lab Pack Submenu](docs/previews/preview_pack_recipelab.png) |
 
 | Menu | `Fn` Quick Drawer |
 |---|---|
@@ -134,7 +175,7 @@ See [LICENSES/](LICENSES/) for upstream `sony-pmca-re` and `prism-research` lice
 the UI and reworked mod loader was built by me, but the mods themselves wouldn't be possible without these legends:
 
 * [prism-research](https://github.com/AlphaPrism-dev/prism-research/) for the original Arri Curves mod, opengate work, the mlv2 loader and other miscellaneous BIONZ-X research for other cameras that laid the groundwork for most of what these mods run on
-* [pogi's repo](https://github.com/abetllacer/a7iii-mods-private) for pro 422, XAVC S-I, cine clean NR, 6K 24p/30p, 120p face tracking, false color, NTSC/PAL banner removal, film sims/recipe lab ports, opengate porting and overall reverse-engineering, arri curves rework and other miscellaneous work
+* [pogi's repo](https://github.com/abetllacer/a7iii-mods-private) for pro 422, XAVC S-I, Photo Color Fix, 6K 24p/30p, 120p face tracking, false color, NTSC/PAL banner removal, film sims/recipe lab ports, opengate porting and overall reverse-engineering, arri curves rework and other miscellaneous work
 * [voxivoid](https://github.com/voxivoid/recipe-lab-sony-pmca) for the original recipe lab mod
 * [nolan2628](https://github.com/voxivoid/recipe-lab-sony-pmca) for the original film sims 3D plugin
 * [JovanXin](https://github.com/JovanXin/a7iii) for the RAW film, steady wide, wobble fix, long clips, motion log, video eye AF and pre-capture mods

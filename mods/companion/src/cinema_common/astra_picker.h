@@ -3,7 +3,6 @@
 #include "cinema_pr_hub.h"
 #include "astra_mbox.h"
 #include "astra_font.h"
-#include "picker_font.h"
 
 struct picker_state {
     uint32_t head, tail, lock, last_ms, activity, pending, wake_ok, enter_release, pb_ok;
@@ -161,8 +160,9 @@ static inline void picker_timeout(volatile struct picker_state *q,volatile uint3
         *armed=0u; astra_mbox_release(m,(uint8_t)owner);
     }
 }
+#define PICKER_MAX_CALLS 680u
 static inline void picker_box(struct picker_paint *p,int x,int y,int w,int h,const struct picker_color *c) {
-    if (p->calls>=320u || x<0 || y<0 || w<=0 || h<=0 || x+w>640 || y+h>480) return;
+    if (p->calls>=PICKER_MAX_CALLS || x<0 || y<0 || w<=0 || h<=0 || x+w>640 || y+h>480) return;
     struct picker_rect r={(int16_t)x,(int16_t)y,(int16_t)w,(int16_t)h};
     p->fill(p->canvas,c,&r); ++p->calls;
 }
@@ -179,15 +179,15 @@ static inline int picker_width(const char *s,int size) {
 static inline void picker_text(struct picker_paint *p,int x,int y,int right,const char *s,int size,const struct picker_color *c) {
     if (!s) return;
     const uint8_t *adv=size==2?astra_lg_adv:size==1?astra_md_adv:astra_xs_adv;
-    const uint16_t *off=size==2?picker_lg_off:size==1?astra_md_off:picker_xs_off;
-    const uint32_t *rect=size==2?picker_lg_rects:size==1?astra_md_rects:picker_xs_rects;
+    const uint16_t *off=size==2?astra_lg_off:size==1?astra_md_off:astra_xs_off;
+    const uint32_t *rect=size==2?astra_lg_rects:size==1?astra_md_rects:astra_xs_rects;
     int cap=size==2?ASTRA_LG_CAP_OFF:size==1?ASTRA_MD_CAP_OFF:ASTRA_XS_CAP_OFF;
     int space=size==2?ASTRA_LG_SPACE:size==1?ASTRA_MD_SPACE:ASTRA_XS_SPACE;
     for (unsigned k=0;s[k] && k<32u;k++) {
         unsigned ch=(unsigned char)s[k];
         if (ch<ASTRA_FONT_FIRST || ch>=ASTRA_FONT_FIRST+ASTRA_FONT_COUNT) { x+=space; continue; }
         unsigned g=ch-ASTRA_FONT_FIRST;
-        if (x+adv[g]>right || p->calls+off[g+1]-off[g]>320u) break;
+        if (x+adv[g]>right || p->calls+off[g+1]-off[g]>PICKER_MAX_CALLS) break;
         for (unsigned j=off[g];j<off[g+1];j++) {
             uint32_t r=rect[j];
             picker_box(p,x+(int)(r&255u),y-cap+(int)((r>>8)&255u),(int)((r>>16)&255u),(int)(r>>24),c);
@@ -214,15 +214,17 @@ static inline void picker_draw(const uint32_t *api,volatile struct astra_mbox *m
         {245,158,11,255},{244,63,94,255},{168,85,247,255},{226,234,246,255}};
     const struct picker_color *edge=theme==3u && m ? &accents[m->custom_accent&7u] : &c->edge;
     picker_box(&p,0,y,640,68,&c->bg); picker_box(&p,0,y,640,1,edge);
-    int w=picker_width(current,2), x=(640-w)/2;
+    int cur_sz=2, w=picker_width(current,2);
+    if (w>316) { cur_sz=1; w=picker_width(current,1); }
+    int x=(640-w)/2;
     if (x<160) x=160;
-    picker_text(&p,x,y+35,480,current,2,&c->primary);
-    picker_text(&p,16,y+9,300,title,0,&c->muted);
-    int hx=624-picker_width(hint,0); if (hx<320) hx=320;
-    picker_text(&p,hx,y+9,624,hint,0,warn?&c->warn:&c->muted);
-    picker_text(&p,16,y+39,155,prev,0,&c->muted);
-    int nx=624-picker_width(next,0); if (nx<485) nx=485;
-    picker_text(&p,nx,y+39,624,next,0,&c->muted);
+    picker_text(&p,x,cur_sz==2?y+35:y+37,480,current,cur_sz,&c->primary);
+    picker_text(&p,16,y+10,300,title,0,&c->muted);
+    int hx=624-picker_width(hint,0); if (hx<310) hx=310;
+    picker_text(&p,hx,y+10,624,hint,0,warn?&c->warn:&c->muted);
+    picker_text(&p,16,y+40,152,prev,0,&c->muted);
+    int nx=624-picker_width(next,0); if (nx<488) nx=488;
+    picker_text(&p,nx,y+40,624,next,0,&c->muted);
     if (!scene) ((void (*)(void))(uintptr_t)api[5])();
 }
 #endif

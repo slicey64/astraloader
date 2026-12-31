@@ -11,11 +11,14 @@
 static const char groups[5][20] = {
     "Theme", "Assist", "Keys", "System", "Tamagotchi"
 };
-static const uint8_t group_rows[5][12] = {
-    {0,1}, {2,3,4,5,6,33,7,8,9,24,25,26}, {10,11,12,13,14,15,16,17,18,19,20,21},
-    {27,30,31,32,34,22,23}, {28,29}
+static const uint8_t group_rows[5][15] = {
+    {0,1},
+    {2,3,4,5,6,33,7,8,9,24,25,26,35,36,37},
+    {10,11,12,13,14,15,16,17,18,19,20,21},
+    {27,30,31,32,34,22,23,38,39,40},
+    {28,29}
 };
-static const uint8_t group_count[5] = {2,12,12,7,2};
+static const uint8_t group_count[5] = {2,15,12,10,2};
 /* Host preview builds do not include camera file I/O. */
 __attribute__((weak)) void astra_pet_save(struct astra_state *s, uint32_t now, int force)
 { (void)s; (void)now; (void)force; }
@@ -92,6 +95,7 @@ int astra_menu_item(const struct astra_state *s, unsigned index, struct astra_it
 unsigned astra_popup_items(const struct astra_state *s)
 {
     if (!s) return 0u;
+    if (s->popup == ASTRA_POP_PACK) return s->popup_count;
     if (s->popup == ASTRA_POP_GROUP) {
         if (s->group && s->group <= 5u) return group_count[s->group-1u];
         if (s->mod_detail) return astra_registry_count(s,ASTRA_MODS);
@@ -165,6 +169,7 @@ static void open_main(struct astra_state *s)
 {
     struct astra_item item;
     if (!astra_menu_item(s,s->row,&item)) return;
+    if ((s->tab==ASTRA_LOOK || s->tab==ASTRA_MODS) && astra_pack_open_menu(s,s->tab,s->row)) return;
     if (s->tab==ASTRA_LOOK && astra_registry_open_picker(s,s->row)) return;
     if (s->tab == ASTRA_SETTINGS) {
         s->group=s->row+1u; s->group_sel=s->last_group[s->row]; s->popup_tab=ASTRA_SETTINGS;
@@ -176,7 +181,8 @@ static void open_main(struct astra_state *s)
         s->popup_tab=ASTRA_MODS; s->popup=ASTRA_POP_GROUP;
         s->popup_sel=s->popup_first=s->group_sel=0u;
         s->anim_active=0u;
-    } else if (item.backend == ASTRA_SONY_PARAM) {
+    } else if (item.backend == ASTRA_SONY_PARAM ||
+               (item.backend == ASTRA_LOCAL && s->tab == ASTRA_VIDEO && s->row == 12u)) {
         popup_open_options(s,s->tab,s->row,0u);
     }
 }
@@ -206,6 +212,8 @@ static void activate_popup(struct astra_state *s)
         } else popup_open_options(s,ASTRA_SETTINGS,row,1u);
     } else if (s->popup == ASTRA_POP_OPTIONS) {
         if (astra_registry_select(s,s->popup_tab,s->popup_row,s->popup_sel)) s->flash=1u;
+    } else if (s->popup == ASTRA_POP_PACK) {
+        (void)astra_pack_select(s,s->popup_sel);
     } else if (s->popup == ASTRA_POP_PET) {
         if (s->popup_sel == 0u) {
             if (!s->pet_enabled) return;
@@ -298,7 +306,7 @@ void astra_menu_navigate(struct astra_state *s, uint32_t id, int step)
             s->popup_first = 0u;
             return;
         }
-        s->popup_first=first_row(next,ASTRA_POP_ROWS);
+        s->popup_first=first_row(next,s->popup == ASTRA_POP_PACK ? ASTRA_PACK_ROWS : ASTRA_POP_ROWS);
         if (s->popup==ASTRA_POP_GROUP && s->group) s->last_group[s->group-1u]=next;
         return;
     }
@@ -358,9 +366,11 @@ void astra_menu_touch(struct astra_state *s, unsigned x, unsigned y)
             }
             return;
         }
+        unsigned rows = (s->popup == ASTRA_POP_PACK) ? ASTRA_PACK_ROWS : ASTRA_POP_ROWS;
+        unsigned rh   = (s->popup == ASTRA_POP_PACK) ? ASTRA_PACK_H : ASTRA_POP_H;
         unsigned i = 0u, at = ASTRA_POP_Y;
-        while (at + ASTRA_POP_H <= y && i < ASTRA_POP_ROWS) { at += ASTRA_POP_H; ++i; }
-        if (i < ASTRA_POP_ROWS && s->popup_first + i < astra_popup_items(s)) {
+        while (at + rh <= y && i < rows) { at += rh; ++i; }
+        if (i < rows && s->popup_first + i < astra_popup_items(s)) {
             s->popup_sel = s->popup_first + i; activate_popup(s);
         }
         return;

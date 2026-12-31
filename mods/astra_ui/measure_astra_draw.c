@@ -155,7 +155,7 @@ int main(void)
         s.fn_slot=slot; record(&mock_fn,&s,0,0,0);
     }
     print_peak("MOCK_MODS_MENU",&mock_menu); print_peak("MOCK_MODS_FN",&mock_fn);
-    struct peak rail={0}, group={0}, options={0}, pet={0};
+    struct peak rail={0}, group={0}, options={0}, pet={0}, pack={0};
     s.view=ASTRA_MENU;
     for (unsigned theme=0; theme<ASTRA_THEME_COUNT; ++theme)
     for (unsigned tab=0; tab<ASTRA_TABS; ++tab)
@@ -174,9 +174,17 @@ int main(void)
         s.popup=ASTRA_POP_PET; s.popup_sel=s.popup_first=0u;
         s.pet_enabled=1u; s.pet_hunger=s.pet_happiness=100u; s.pet_photos=0xffffffffu;
         record(&pet,&s,0,0,0);
+        for (unsigned kind=1u; kind<=2u; ++kind) {
+            s.popup=ASTRA_POP_PACK; s.popup_tab=ASTRA_LOOK; s.popup_row=kind;
+            s.popup_count=9u;
+            for (unsigned k=0u; k<9u; ++k) {
+                s.popup_sel=k; s.popup_first=k>=ASTRA_PACK_ROWS ? k-ASTRA_PACK_ROWS+1u : 0u;
+                record(&pack,&s,kind,k,0);
+            }
+        }
     }
     print_peak("RAIL",&rail); print_peak("CATEGORY_GROUP",&group);
-    print_peak("CATEGORY_OPTIONS",&options); print_peak("PET",&pet);
+    print_peak("CATEGORY_OPTIONS",&options); print_peak("PET",&pet); print_peak("PACK_SUBMENU",&pack);
     s.popup=0u; s.rail_focus=0u;
     print_peak("LIVE",&live); print_peak("MENU",&menu); print_peak("FN",&fn);
     for (unsigned tab=0; tab<ASTRA_TABS; ++tab) print_peak("MENU_TAB",&tabs[tab]);

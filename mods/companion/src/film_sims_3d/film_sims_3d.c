@@ -21,12 +21,13 @@
 #include "zvp_color_shm.h"
 #include "a7m3_color_blob.h"
 #include "zvp_zplook_default_only.h"
+#include "fs3d_sd_lut.h"
 
 #define FS3D_MAGIC          0x46533344u /* "FS3D" */
 #define ZPLOOK_HDR_BYTES    24u
 #define ZPLOOK_ENTRY_BYTES  2604u
 #define ZPLOOK_COUNT        56u
-#define FS3D_TOTAL_SLOTS    (ZPLOOK_COUNT + 1u) /* 0 = STOCK/OFF, 1..56 = 3D LUT looks */
+#define FS3D_BUILTIN_SLOTS  (ZPLOOK_COUNT + 1u) /* 0 = STOCK/OFF, 1..56 = built-in, 57+ = SD LUTs */
 
 /* Verified event identifiers used by the picker. */
 #define KEY_ENTER_PRESS     0x15010062u
@@ -54,15 +55,15 @@ struct fs3d_state {
     uint32_t reserved_skip_first_menu;
     uint32_t reserved_swallow_enter_rel;
     uint32_t idx;
-    uint32_t reserved_osd_a;
-    uint32_t reserved_osd_b;
+    uint32_t sd_buf;      /* mmap2 buffer of fs3d_sd_entry_t[FS3D_MAX_SD_LUTS] (0 if none) */
+    uint32_t sd_count;    /* number of SD LUT entries loaded from /tmp_bt/luts */
     uint32_t hook_ready;
     uint32_t reserved_keeper;
     uint32_t reserved_kstack;
     uint32_t install_err; /* last ensure_liro_hook_installed() failure (0 = none), logged once */
     uint32_t tripped;     /* kit watchdog unhooked a changed kit: refuse (ERR 27) until the next ON */
     uint32_t reserved_idle;
-    uint32_t reserved_osd_pa;
+    uint32_t pack;        /* active pack index (0..FS3D_PACK_COUNT-1) */
     uint32_t reserved_mode_evt;
     uint32_t is_on;       /* between fs3d_life(1) and fs3d_life(0) */
     uint32_t kit_lock;    /* install/apply (event thread) vs. watchdog (watch thread) */
@@ -583,10 +584,137 @@ static int rl_pe_active(void) {
     return r == 1 && c == '1';
 }
 
+static uint32_t fs3d_sd_cnt(volatile struct fs3d_state *s) {
+    return (s && s->sd_buf && s->sd_count <= FS3D_MAX_SD_LUTS) ? s->sd_count : 0u;
+}
+
+static uint32_t fs3d_total_slots(volatile struct fs3d_state *s) {
+#ifdef FS3D_NO_BUILTINS
+    return 1u + fs3d_sd_cnt(s);
+#else
+    return FS3D_BUILTIN_SLOTS + fs3d_sd_cnt(s);
+#endif
+}
+
+/* ---------------- Pack Definitions (POC built-in packs + SD + All) ---------------- */
+struct fs3d_pack_def {
+    char     name[20];
+    char     title[16];
+    char     desc[36];
+    uint8_t  count;
+    uint8_t  items[12];
+};
+
+#ifdef FS3D_NO_BUILTINS
+#define FS3D_CURATED_PACKS 0u
+#else
+#define FS3D_CURATED_PACKS 6u
+static const struct fs3d_pack_def FS3D_PACKS[FS3D_CURATED_PACKS] = {
+    { "Fuji Film",      "FUJI FILM",     "Chrome, Eterna, Velvia",           11u, {13,14,15,16,17,18,19,20,21,22,23,0} },
+    { "Cinema & ARRI",  "CINEMA ARRI",   "Vision, Eastman, Bleach",          10u, {52,53,46,47,48,45,51,49,50,44,0,0} },
+    { "Sony Creative",  "SONY CREATIVE", "ST, VV, FL, IN, SH, BW",           12u, {1,2,3,4,5,6,7,8,9,10,11,12} },
+    { "Ricoh GR",       "RICOH GR",      "Positive, Negative, Mono",          7u, {24,25,26,27,28,29,30,0,0,0,0,0} },
+    { "Leica & Hassy",  "LEICA HASSY",   "Leica M8, Hassy HNCS",              4u, {43,54,55,56,0,0,0,0,0,0,0,0} },
+    { "Lumix & Pentax", "LUMIX PENTAX",  "G9 CineD2, Pentax PX",             12u, {31,32,33,34,35,36,37,38,39,40,41,42} },
+};
+#endif
+
+#define FS3D_PACK_SD    FS3D_CURATED_PACKS
+#define FS3D_PACK_ALL   (FS3D_CURATED_PACKS + 1u)
+#define FS3D_PACK_COUNT (FS3D_CURATED_PACKS + 2u)
+
+static uint32_t fs3d_pack_len(volatile struct fs3d_state *s, uint32_t pack) {
+    if (pack == FS3D_PACK_SD) return fs3d_sd_cnt(s);
+    if (pack == FS3D_PACK_ALL) {
+        uint32_t tot = fs3d_total_slots(s);
+        return tot > 0u ? (tot - 1u) : 0u;
+    }
+#ifndef FS3D_NO_BUILTINS
+    if (pack < FS3D_CURATED_PACKS) return FS3D_PACKS[pack].count;
+#endif
+    return 0u;
+}
+
+static uint32_t fs3d_pack_slots(volatile struct fs3d_state *s, uint32_t pack) {
+    return 1u + fs3d_pack_len(s, pack);
+}
+
+static uint32_t fs3d_pack_to_global(volatile struct fs3d_state *s, uint32_t pack, uint32_t pos) {
+    if (pos == 0u) return 0u;
+    if (pack == FS3D_PACK_SD) {
+        uint32_t sc = fs3d_sd_cnt(s);
+        if (pos > sc) return 0u;
+#ifdef FS3D_NO_BUILTINS
+        return pos;
+#else
+        return FS3D_BUILTIN_SLOTS + (pos - 1u);
+#endif
+    }
+    if (pack == FS3D_PACK_ALL) {
+        return pos < fs3d_total_slots(s) ? pos : 0u;
+    }
+#ifndef FS3D_NO_BUILTINS
+    if (pack < FS3D_CURATED_PACKS && pos <= FS3D_PACKS[pack].count) {
+        return (uint32_t)FS3D_PACKS[pack].items[pos - 1u];
+    }
+#endif
+    return 0u;
+}
+
+static uint32_t fs3d_global_to_pack_pos(volatile struct fs3d_state *s, uint32_t pack, uint32_t gidx) {
+    if (gidx == 0u) return 0u;
+    uint32_t len = fs3d_pack_len(s, pack);
+    if (pack == FS3D_PACK_ALL) return gidx <= len ? gidx : 0u;
+    for (uint32_t p = 1u; p <= len; p++) {
+        if (fs3d_pack_to_global(s, pack, p) == gidx) return p;
+    }
+    return 0u;
+}
+
+static uint32_t fs3d_next_pack(volatile struct fs3d_state *s, uint32_t cur, int dir) {
+    uint32_t p = cur;
+    for (uint32_t step = 0u; step < FS3D_PACK_COUNT; step++) {
+        if (dir < 0) p = (p == 0u) ? (FS3D_PACK_COUNT - 1u) : (p - 1u);
+        else p = (p + 1u >= FS3D_PACK_COUNT) ? 0u : (p + 1u);
+        if (p != FS3D_PACK_ALL && fs3d_pack_len(s, p) > 0u) return p;
+    }
+    return cur;
+}
+
+static void fs3d_copy_str(char *dst, const char *src, unsigned cap) {
+    unsigned i = 0u;
+    if (src) while (i + 1u < cap && src[i]) { dst[i] = src[i]; i++; }
+    if (cap) dst[i] = 0;
+}
+
+static void fs3d_free_sd(volatile struct fs3d_state *s) {
+    if (s->sd_buf) {
+        fs3d_os_free((void *)(uintptr_t)s->sd_buf, FS3D_SD_ALLOC_BYTES);
+        s->sd_buf = 0u;
+    }
+    s->sd_count = 0u;
+}
+
+static void fs3d_load_sd(volatile struct fs3d_state *s) {
+    fs3d_free_sd(s);
+    fs3d_sd_entry_t *arr = (fs3d_sd_entry_t *)fs3d_os_alloc(FS3D_SD_ALLOC_BYTES);
+    if (!arr) return;
+    const uint8_t *base_st = g_zvp_zplook_default_blob + ZPLOOK_HDR_BYTES;
+    uint32_t cnt = fs3d_scan_dir(FS3D_SD_DIR, arr, FS3D_MAX_SD_LUTS, base_st);
+    if (cnt == 0u) {
+        fs3d_os_free(arr, FS3D_SD_ALLOC_BYTES);
+        return;
+    }
+    s->sd_buf = (uint32_t)(uintptr_t)arr;
+    s->sd_count = cnt;
+    log_line("sd_luts", cnt);
+}
+
 /* ---------------- Apply 3D LUT Look via Ping-Pong SHM ---------------- */
 
 static void apply_3d_look(uint32_t idx) {
-    if (idx >= FS3D_TOTAL_SLOTS) return;
+    uint32_t total = fs3d_total_slots(FS3D_STATE);
+    if (idx >= total) return;
     int mfd = (int)sc3(5, (long)"/dev/mem", 0x101002, 0);
     if (mfd < 0) {
         log_line("mem_open_err", (uint32_t)(-mfd));
@@ -621,8 +749,6 @@ static void apply_3d_look(uint32_t idx) {
         return;
     }
 
-    const uint8_t *e = g_zvp_zplook_default_blob + ZPLOOK_HDR_BYTES + (idx - 1u) * ZPLOOK_ENTRY_BYTES;
-
     uint32_t cur_bank = 0u, cur_gen = 0u;
     phys_read(mfd, ZVP_COLOR_SHM_PA + __builtin_offsetof(zvp_color_shm_t, active_bank), &cur_bank, 4u);
     phys_read(mfd, ZVP_COLOR_SHM_PA + __builtin_offsetof(zvp_color_shm_t, generation), &cur_gen, 4u);
@@ -636,38 +762,68 @@ static void apply_3d_look(uint32_t idx) {
         for (uint32_t i = 0u; i < sizeof(bank); i++) bp[i] = 0u;
     }
     bank.generation = next_gen;
-    bank.ch_mask = rd_le32(e + 112u);
-    /* Force live LUT write on bank switch; disable dyn_chroma until 6500K ref is calibrated on A7 III */
-    bank.flags = (rd_le32(e + 116u) & ~ZVP_COLOR_FLAG_DYN_CHROMA) | ZVP_COLOR_FLAG_FORCE_LUT_WRITE;
 
-    for (uint32_t i = 0u; i < 9u; i++) {
-        bank.photo_mat3x3[i] = rd_le16s(e + 120u + i * 2u);
-        bank.live_mat3x3[i]  = rd_le16s(e + 138u + i * 2u);
-    }
-    for (uint32_t i = 0u; i < 8u; i++) {
-        bank.photo_coef8[i] = rd_le16s(e + 156u + i * 2u);
-        bank.live_coef8[i]  = rd_le16s(e + 172u + i * 2u);
-    }
-    bank.lut_blend_y   = e[188];
-    bank.lut_blend_c   = e[189];
-    bank.lut_mode_flag = e[190];
-    bank.reserved0     = 0u;
+    if (idx < FS3D_BUILTIN_SLOTS) {
+        const uint8_t *e = g_zvp_zplook_default_blob + ZPLOOK_HDR_BYTES + (idx - 1u) * ZPLOOK_ENTRY_BYTES;
+        bank.ch_mask = rd_le32(e + 112u);
+        /* Force live LUT write on bank switch; disable dyn_chroma until 6500K ref is calibrated on A7 III */
+        bank.flags = (rd_le32(e + 116u) & ~ZVP_COLOR_FLAG_DYN_CHROMA) | ZVP_COLOR_FLAG_FORCE_LUT_WRITE;
 
-    for (uint32_t i = 0u; i < 405u; i++) {
-        bank.lut3d_hw[i] = rd_le32(e + 192u + i * 4u);
+        for (uint32_t i = 0u; i < 9u; i++) {
+            bank.photo_mat3x3[i] = rd_le16s(e + 120u + i * 2u);
+            bank.live_mat3x3[i]  = rd_le16s(e + 138u + i * 2u);
+        }
+        for (uint32_t i = 0u; i < 8u; i++) {
+            bank.photo_coef8[i] = rd_le16s(e + 156u + i * 2u);
+            bank.live_coef8[i]  = rd_le16s(e + 172u + i * 2u);
+        }
+        bank.lut_blend_y   = e[188];
+        bank.lut_blend_c   = e[189];
+        bank.lut_mode_flag = e[190];
+        bank.reserved0     = 0u;
+
+        for (uint32_t i = 0u; i < 405u; i++) {
+            bank.lut3d_hw[i] = rd_le32(e + 192u + i * 4u);
+        }
+
+        /* Convert ZPLOOK01 uint32_t y[96] + uint8_t exps[9] -> A7 III 4.04 uint16_t[109] (bit_depth=7) */
+        for (uint32_t i = 0u; i < 96u; i++) {
+            uint32_t y0 = rd_le32(e + 1812u + i * 4u);
+            uint32_t y1 = rd_le32(e + 2196u + i * 4u);
+            bank.ec_rec_sub0.y[i] = (uint16_t)(y0 > 65535u ? 65535u : y0);
+            bank.ec_rec_sub1.y[i] = (uint16_t)(y1 > 65535u ? 65535u : y1);
+        }
+        for (uint32_t i = 0u; i < 9u; i++) {
+            bank.ec_rec_sub0.exps[i] = (uint16_t)e[2580u + i];
+            bank.ec_rec_sub1.exps[i] = (uint16_t)e[2589u + i];
+        }
+    } else {
+        const fs3d_sd_entry_t *sd = &((const fs3d_sd_entry_t *)(uintptr_t)FS3D_STATE->sd_buf)[idx - FS3D_BUILTIN_SLOTS];
+        bank.ch_mask = sd->ch_mask;
+        bank.flags   = (sd->flags & ~ZVP_COLOR_FLAG_DYN_CHROMA) | ZVP_COLOR_FLAG_FORCE_LUT_WRITE;
+        for (uint32_t i = 0u; i < 9u; i++) {
+            bank.photo_mat3x3[i] = sd->photo_mat3x3[i];
+            bank.live_mat3x3[i]  = sd->live_mat3x3[i];
+        }
+        for (uint32_t i = 0u; i < 8u; i++) {
+            bank.photo_coef8[i] = sd->photo_coef8[i];
+            bank.live_coef8[i]  = sd->live_coef8[i];
+        }
+        bank.lut_blend_y   = sd->lut_blend_y;
+        bank.lut_blend_c   = sd->lut_blend_c;
+        bank.lut_mode_flag = sd->lut_mode_flag;
+        bank.reserved0     = 0u;
+        for (uint32_t i = 0u; i < 405u; i++) bank.lut3d_hw[i] = sd->lut3d_hw[i];
+        for (uint32_t i = 0u; i < 96u; i++) {
+            bank.ec_rec_sub0.y[i] = sd->ec_y0[i];
+            bank.ec_rec_sub1.y[i] = sd->ec_y1[i];
+        }
+        for (uint32_t i = 0u; i < 9u; i++) {
+            bank.ec_rec_sub0.exps[i] = (uint16_t)sd->ec_exps0[i];
+            bank.ec_rec_sub1.exps[i] = (uint16_t)sd->ec_exps1[i];
+        }
     }
 
-    /* Convert ZPLOOK01 uint32_t y[96] + uint8_t exps[9] -> A7 III 4.04 uint16_t[109] (bit_depth=7) */
-    for (uint32_t i = 0u; i < 96u; i++) {
-        uint32_t y0 = rd_le32(e + 1812u + i * 4u);
-        uint32_t y1 = rd_le32(e + 2196u + i * 4u);
-        bank.ec_rec_sub0.y[i] = (uint16_t)(y0 > 65535u ? 65535u : y0);
-        bank.ec_rec_sub1.y[i] = (uint16_t)(y1 > 65535u ? 65535u : y1);
-    }
-    for (uint32_t i = 0u; i < 9u; i++) {
-        bank.ec_rec_sub0.exps[i] = (uint16_t)e[2580u + i];
-        bank.ec_rec_sub1.exps[i] = (uint16_t)e[2589u + i];
-    }
     bank.ec_rec_sub0.bit_depth = 7u;
     bank.ec_rec_sub0.flag0     = 0u;
     bank.ec_rec_sub0.flag1     = 1u;
@@ -695,11 +851,63 @@ extern void fs3d_post_render_cb(void);
 static volatile struct astra_mbox *fs3d_mbox(volatile struct fs3d_state *s) {
     return astra_mbox_find(pr_hub_find((uint8_t *)(uintptr_t)s->gfxeng));
 }
-static const char *fs3d_name(uint32_t idx) {
-    return idx && idx<FS3D_TOTAL_SLOTS ?
-        (const char *)(g_zvp_zplook_default_blob+ZPLOOK_HDR_BYTES+(idx-1u)*ZPLOOK_ENTRY_BYTES+32u) : "Stock";
+static const char *fs3d_name(volatile struct fs3d_state *s, uint32_t idx) {
+    if (idx == 0u) return "Stock";
+#ifndef FS3D_NO_BUILTINS
+    if (idx < FS3D_BUILTIN_SLOTS) {
+        return (const char *)(g_zvp_zplook_default_blob + ZPLOOK_HDR_BYTES + (idx - 1u) * ZPLOOK_ENTRY_BYTES + 32u);
+    }
+#endif
+    uint32_t total = fs3d_total_slots(s);
+    if (idx < total) {
+        const fs3d_sd_entry_t *sd = (const fs3d_sd_entry_t *)(uintptr_t)s->sd_buf;
+#ifdef FS3D_NO_BUILTINS
+        return sd[idx - 1u].name;
+#else
+        return sd[idx - FS3D_BUILTIN_SLOTS].name;
+#endif
+    }
+    return "Stock";
 }
 static void fs3d_publish(volatile struct fs3d_state *s,volatile struct astra_mbox *m);
+static int fs3d_pack_info(uint32_t pack_idx, struct astra_pack_info *out) {
+    volatile struct fs3d_state *s = FS3D_STATE;
+    if (!s->is_on || !out || pack_idx >= FS3D_PACK_COUNT) return 0;
+    out->flags = 0u;
+    out->count = (uint16_t)fs3d_pack_len(s, pack_idx);
+    if (pack_idx == FS3D_PACK_SD) {
+        fs3d_copy_str(out->name, "SD Card LUTs", sizeof(out->name));
+        fs3d_copy_str(out->desc, "Custom LUTs on SD:/LUTS", sizeof(out->desc));
+        out->flags = ASTRA_PACK_FLAG_SD;
+        return 1;
+    }
+    if (pack_idx == FS3D_PACK_ALL) {
+        fs3d_copy_str(out->name, "All Looks", sizeof(out->name));
+        fs3d_copy_str(out->desc, "All installed 3D LUTs", sizeof(out->desc));
+        out->flags = ASTRA_PACK_FLAG_ALL;
+        return 1;
+    }
+#ifndef FS3D_NO_BUILTINS
+    fs3d_copy_str(out->name, FS3D_PACKS[pack_idx].name, sizeof(out->name));
+    fs3d_copy_str(out->desc, FS3D_PACKS[pack_idx].desc, sizeof(out->desc));
+    return 1;
+#else
+    return 0;
+#endif
+}
+static int fs3d_set_pack(uint32_t pack_idx) {
+    volatile struct fs3d_state *s = FS3D_STATE;
+    if (!s->is_on || pack_idx >= FS3D_PACK_COUNT) return 0;
+    s->pack = pack_idx;
+    uint32_t len = fs3d_pack_len(s, pack_idx);
+    uint32_t cur_pos = fs3d_global_to_pack_pos(s, pack_idx, s->idx);
+    uint32_t target_pos = (cur_pos > 0u) ? cur_pos : (len > 0u ? 1u : 0u);
+    __atomic_store_n(&s->picker.pending, target_pos + 1u, __ATOMIC_RELEASE);
+    volatile struct astra_mbox *m = fs3d_mbox(s);
+    fs3d_publish(s, m);
+    picker_wake(fs3d_obj_api, s->picker.wake_ok);
+    return 1;
+}
 static void fs3d_open(void) {
     volatile struct fs3d_state *s=FS3D_STATE;
     if (!s->is_on) return;
@@ -707,25 +915,33 @@ static void fs3d_open(void) {
     picker_open(&s->picker,&s->armed,m,2u,fs3d_obj_api);
     fs3d_publish(s,m);
 }
-static void fs3d_set(uint32_t idx) {
+static void fs3d_set(uint32_t pos) {
     volatile struct fs3d_state *s=FS3D_STATE;
-    if (!s->is_on || idx>=FS3D_TOTAL_SLOTS) return;
-    __atomic_store_n(&s->picker.pending,idx+1u,__ATOMIC_RELEASE);
+    if (!s->is_on || pos>=fs3d_pack_slots(s, s->pack)) return;
+    __atomic_store_n(&s->picker.pending,pos+1u,__ATOMIC_RELEASE);
     picker_wake(fs3d_obj_api,s->picker.wake_ok);
 }
 static void fs3d_publish(volatile struct fs3d_state *s,volatile struct astra_mbox *m) {
     if (!m) return;
-    m->fs3d_idx=(uint16_t)s->idx; m->fs3d_count=FS3D_TOTAL_SLOTS;
-    m->fs3d_flags=(uint16_t)((s->hook_ready?1u:0u)|(s->pe_block?2u:0u)|(s->install_err?4u:0u));
-    astra_mbox_text(m->fs3d_name,fs3d_name(s->idx),sizeof(m->fs3d_name));
+    uint32_t pack = s->pack < FS3D_PACK_COUNT ? s->pack : FS3D_PACK_ALL;
+    uint32_t slots = fs3d_pack_slots(s, pack);
+    uint32_t pos = fs3d_global_to_pack_pos(s, pack, s->idx);
+    m->fs3d_idx=(uint16_t)pos; m->fs3d_count=(uint16_t)slots;
+    m->fs3d_flags=(uint16_t)((s->hook_ready?1u:0u)|(s->pe_block?2u:0u)|(s->install_err?4u:0u)|(s->sd_count?8u:0u));
+    astra_mbox_text(m->fs3d_name,fs3d_name(s,s->idx),sizeof(m->fs3d_name));
     m->fs3d_open_fn=(uint32_t)(uintptr_t)&fs3d_open|1u;
     m->fs3d_set_fn=(uint32_t)(uintptr_t)&fs3d_set|1u;
+    m->fs3d_pack_idx=(uint8_t)pack;
+    m->fs3d_pack_count=(uint8_t)FS3D_PACK_COUNT;
+    m->fs3d_pack_info_fn=(uint32_t)(uintptr_t)&fs3d_pack_info|1u;
+    m->fs3d_set_pack_fn=(uint32_t)(uintptr_t)&fs3d_set_pack|1u;
     m->fs3d_armed=(uint8_t)!!s->armed;
     __atomic_store_n(&m->fs3d_on,1u,__ATOMIC_RELEASE);
 }
 static void fs3d_clear(volatile struct astra_mbox *m) {
     if (!m) return;
     m->fs3d_open_fn=0; m->fs3d_set_fn=0; m->fs3d_armed=0; m->fs3d_on=0;
+    m->fs3d_pack_info_fn=0; m->fs3d_set_pack_fn=0; m->fs3d_pack_count=0;
     astra_mbox_release(m,2u);
 }
 __attribute__((used)) void fs3d_post_render_cb(void) {
@@ -738,32 +954,68 @@ __attribute__((used)) void fs3d_post_render_cb(void) {
         fs3d_publish(s,m);
         return;
     }
-    uint32_t now=picker_now(),id, next=s->idx;
+    uint32_t pack = s->pack < FS3D_PACK_COUNT ? s->pack : FS3D_PACK_ALL;
+    uint32_t slots = fs3d_pack_slots(s, pack);
+    uint32_t now=picker_now(), id;
+    uint32_t pos = fs3d_global_to_pack_pos(s, pack, s->idx);
+    if (pos >= slots) pos = 0u;
     if (s->picker.stock_wait) { s->picker.stock_wait=0; s->picker.last_ms=now; }
     picker_timeout(&s->picker,&s->armed,m,2u,now);
     if (!s->picker.pb_ok || ((uint32_t (*)(void))(uintptr_t)fs3d_obj_api[9])()) {
         s->armed=0; astra_mbox_release(m,2u);
     }
+    int pack_changed = 0;
     while (picker_pop(&s->picker,&id)) {
-        if (id==KEY_LEFT_PRESS) next=next?next-1u:FS3D_TOTAL_SLOTS-1u;
-        else if (id==KEY_RIGHT_PRESS) next=(next+1u)%FS3D_TOTAL_SLOTS;
-        else if (id==KEY_UP_PRESS) next=next>=5u?next-5u:FS3D_TOTAL_SLOTS-5u+next;
-        else if (id==KEY_DOWN_PRESS) next=(next+5u)%FS3D_TOTAL_SLOTS;
+        if (id==KEY_LEFT_PRESS) pos = pos ? pos - 1u : slots - 1u;
+        else if (id==KEY_RIGHT_PRESS) pos = (pos + 1u >= slots) ? 0u : pos + 1u;
+        else if (id==KEY_UP_PRESS || id==KEY_DOWN_PRESS) {
+            if (pack == FS3D_PACK_ALL) {
+                if (id==KEY_UP_PRESS) pos = pos >= 5u ? pos - 5u : (slots > 5u ? slots + pos - 5u : 0u);
+                else pos = (pos + 5u >= slots) ? (slots > 5u ? pos + 5u - slots : 0u) : pos + 5u;
+            } else {
+                pack = fs3d_next_pack(s, pack, id == KEY_UP_PRESS ? -1 : 1);
+                s->pack = pack;
+                slots = fs3d_pack_slots(s, pack);
+                pos = slots > 1u ? 1u : 0u;
+                pack_changed = 1;
+            }
+        }
     }
     uint32_t pending=__atomic_exchange_n(&s->picker.pending,0u,__ATOMIC_ACQ_REL);
-    if (pending && pending<=FS3D_TOTAL_SLOTS) next=pending-1u;
-    if (next!=s->idx || pending) {
-        apply_3d_look(next);
-        if (!s->install_err) s->idx=next;
+    if (pending && pending<=slots) pos=pending-1u;
+    uint32_t next_global = fs3d_pack_to_global(s, pack, pos);
+    if (next_global!=s->idx || pending || pack_changed) {
+        apply_3d_look(next_global);
+        if (!s->install_err) s->idx=next_global;
     }
     picker_awake(&s->picker,fs3d_obj_api,s->armed && !(m && m->astra_active));
     fs3d_publish(s,m);
     if (!s->armed || (m && m->astra_active && (m->astra_view || m->modal_owner!=2u))) return;
     char title[32];
-    picker_title(title,sizeof(title),"3D LUT",s->idx,FS3D_TOTAL_SLOTS-1u);
-    picker_draw(fs3d_obj_api,m,title,s->pe_block?"PICTURE EFFECT ON":s->install_err?"NOT INSTALLED":"UP/DN +/-5   SET LOCK",
-        fs3d_name(s->idx?s->idx-1u:FS3D_TOTAL_SLOTS-1u),fs3d_name(s->idx),
-        fs3d_name((s->idx+1u)%FS3D_TOTAL_SLOTS),s->pe_block||s->install_err);
+    const char *lbl = "3D LUT";
+    if (pack == FS3D_PACK_SD) lbl = "SD LUT";
+    else if (pack == FS3D_PACK_ALL) {
+#ifdef FS3D_NO_BUILTINS
+        lbl = "SD LUT";
+#else
+        lbl = (s->idx >= FS3D_BUILTIN_SLOTS) ? "SD LUT" : "3D LUT";
+#endif
+    }
+#ifndef FS3D_NO_BUILTINS
+    else if (pack < FS3D_CURATED_PACKS) lbl = FS3D_PACKS[pack].title;
+#endif
+    uint32_t cur_pos = fs3d_global_to_pack_pos(s, pack, s->idx);
+    picker_title(title,sizeof(title),lbl,cur_pos,slots > 1u ? slots - 1u : 0u);
+    uint32_t prev_p = cur_pos ? cur_pos - 1u : slots - 1u;
+    uint32_t next_p = (cur_pos + 1u >= slots) ? 0u : cur_pos + 1u;
+    const char *hint = s->pe_block ? "PICTURE EFFECT ON"
+                     : s->install_err ? "NOT INSTALLED"
+                     : (pack == FS3D_PACK_ALL ? "UP/DN +/-5   SET LOCK" : "UP/DN PACK   SET LOCK");
+    picker_draw(fs3d_obj_api,m,title,hint,
+        fs3d_name(s,fs3d_pack_to_global(s,pack,prev_p)),
+        fs3d_name(s,s->idx),
+        fs3d_name(s,fs3d_pack_to_global(s,pack,next_p)),
+        s->pe_block||s->install_err);
 }
 uint32_t fs3d_event_filter(void *ev) {
     volatile struct fs3d_state *s=FS3D_STATE;
@@ -784,26 +1036,38 @@ void fs3d_life(int on) {
         if (s->gfxeng && s->pr_in_chain) pr_hub_unregister((uint8_t *)(uintptr_t)s->gfxeng,PR_HUB_SLOT_FS3D);
         s->pr_in_chain=0;
         if (s->hook_ready) apply_3d_look(0u);
+        fs3d_free_sd(s);
         log_line("fs3d_off",s->idx);
         return;
     }
-    uint32_t idx=(s->magic==FS3D_MAGIC && s->idx<FS3D_TOTAL_SLOTS)?s->idx:16u;
+    uint32_t prev_idx=(s->magic==FS3D_MAGIC)?s->idx:16u;
+    uint32_t prev_pack=(s->magic==FS3D_MAGIC && s->pack<FS3D_PACK_COUNT)?s->pack:FS3D_PACK_ALL;
+    fs3d_free_sd(s);
     for (unsigned i=0;i<sizeof(*s);i++) ((volatile uint8_t *)s)[i]=0;
-    s->idx=idx; s->is_on=1; s->magic=FS3D_MAGIC;
+    s->is_on=1; s->magic=FS3D_MAGIC;
+    fs3d_load_sd(s);
+    uint32_t total=fs3d_total_slots(s);
+    s->pack=prev_pack;
+    s->idx=(prev_idx<total)?prev_idx:(total>16u?16u:(total>1u?1u:0u));
     static const uint8_t fp[16]={0x90,0xf8,0x31,0x32,0xb0,0xb5,0x05,0x46,0x00,0xaf,0x9b,0xb1,0xd0,0xf8,0x2c,0x32};
     s->pr_ok=picker_fp(fs3d_obj_api[1],fp,16);
-    if (!s->pr_ok) { s->is_on=0; log_line("fp_fail",0); return; }
+    if (!s->pr_ok) { fs3d_free_sd(s); s->is_on=0; log_line("fp_fail",0); return; }
     s->picker.wake_ok=picker_wake_init(fs3d_obj_api);
     s->picker.pb_ok=picker_playback_init(fs3d_obj_api);
     picker_env_init(&s->picker,fs3d_obj_api);
     uint8_t *ge=((uint8_t *(*)(void))(uintptr_t)fs3d_obj_api[0])();
     s->gfxeng=(uint32_t)(uintptr_t)ge;
     if (!ge || !pr_hub_register(ge,PR_HUB_SLOT_FS3D,(uint32_t)(uintptr_t)&fs3d_post_render_cb|1u)) {
-        s->is_on=0; log_line("slot_fail",0); return;
+        fs3d_free_sd(s); s->is_on=0; log_line("slot_fail",0); return;
     }
     s->pr_in_chain=1;
-    (void)astra_mbox_of(pr_hub_find(ge));
-    apply_3d_look(idx);
+    volatile struct astra_mbox *m=astra_mbox_of(pr_hub_find(ge));
+    if (m && m->fs3d_want_pack && (uint32_t)(m->fs3d_want_pack - 1u) < FS3D_PACK_COUNT) {
+        s->pack = (uint32_t)(m->fs3d_want_pack - 1u);
+        m->fs3d_want_pack = 0u;
+        s->idx = fs3d_pack_len(s, s->pack) ? fs3d_pack_to_global(s, s->pack, 1u) : 0u;
+    }
+    apply_3d_look(s->idx);
     fs3d_open();
-    log_line("fs3d_on",idx);
+    log_line("fs3d_on",s->idx);
 }

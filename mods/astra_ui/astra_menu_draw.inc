@@ -455,10 +455,92 @@ static void draw_about_pane(struct painter *p, const struct astra_state *s,
     text_draw(p, 153, 441, 624, "Menu to return", F_XS, 0, 0, &t->text_muted);
 }
 
+/* Swiss-minimalist Film Preset Pack Submenu (x = 137..639, y = 60..479).
+ * Matches regular menu/submenu chrome: 60px header + 6x60px rows with Pack Name,
+ * concise description, and look count / Active badge, budgeted strictly <= 1900 rects. */
+static void draw_pack_pane(struct painter *p, const struct astra_state *s,
+                           const struct astra_theme *t)
+{
+    const struct astra_color *hero_bg, *hero_ink;
+    hero_colors(s, t, &hero_bg, &hero_ink);
+
+    unsigned kind = s->popup_row;
+    const char *title = (kind == 2u) ? "Film Sims 3D" : "Recipe Lab";
+    text_draw(p, 153, 81, 520, title, F_MD, 0, 0, &t->text_muted);
+    text_right(p, 540, 624, 84, "Menu", F_XS, 0, 0, &t->text_muted);
+    box(p, 137, 119, 503, 1, &t->divider);
+
+    unsigned total = astra_popup_items(s);
+    unsigned first = s->popup_first;
+    if (first >= total) first = 0u;
+    unsigned selected = s->popup_sel >= first ? s->popup_sel : first;
+    int fy = (int)ASTRA_POP_Y + (int)(selected - first) * (int)ASTRA_PACK_H;
+    fy = astra_menu_anim_value(s, ASTRA_ANIM_FOCUS, fy);
+
+    if (total) {
+        box(p, 137, fy, 503, (int)ASTRA_PACK_H, s->flash ? &t->accent_primary : hero_bg);
+    }
+
+    unsigned vis_count = total > first ? total - first : 0u;
+    if (vis_count > ASTRA_PACK_ROWS) vis_count = ASTRA_PACK_ROWS;
+    for (unsigned i = 0u; i < vis_count; ++i) {
+        unsigned index = first + i;
+        int y = (int)ASTRA_POP_Y + (int)i * (int)ASTRA_PACK_H;
+        int focused = (index == s->popup_sel);
+        char name[24], desc[44], badge[16];
+        int is_active = 0, is_empty = 0;
+        if (!astra_pack_item(s, kind, index, name, desc, badge, &is_active, &is_empty)) continue;
+
+        const struct astra_color *ink  = is_empty ? &t->text_muted
+                                       : (focused ? hero_ink : &t->text_primary);
+        const struct astra_color *dink = focused ? hero_ink : &t->text_muted;
+        const struct astra_color *bink = is_empty ? &t->text_muted
+                                       : (focused ? hero_ink
+                                       : (is_active ? &t->text_primary : &t->text_secondary));
+
+        unsigned rem = vis_count - i;
+        unsigned reserve = rem + 14u;
+        unsigned avail = p->commands + reserve < 1868u ? 1868u - reserve - p->commands : 0u;
+        unsigned row_cap = udiv(avail, rem) + (rem > 1u ? 24u : 0u);
+        unsigned min_rest = (rem - 1u) * 200u;
+        if (avail > min_rest && row_cap > avail - min_rest) row_cap = avail - min_rest;
+        else if (avail <= min_rest) row_cap = udiv(avail, rem);
+        if (row_cap > 320u) row_cap = 320u;
+
+        unsigned bspent = badge[0]
+                        ? menu_text(p, 510, y + 23, 624, badge, F_XS, row_cap > 64u ? 64u : row_cap, 1, bink)
+                        : 0u;
+        unsigned rem_row = row_cap > bspent ? row_cap - bspent : 0u;
+        unsigned nbud = rem_row > 165u ? 165u : rem_row;
+        unsigned nspent = name[0]
+                        ? menu_text(p, 153, y + 20, 504, name, F_MD, nbud, 0, ink)
+                        : 0u;
+        unsigned dbud = rem_row > nspent ? rem_row - nspent : 0u;
+        if (desc[0] && dbud >= 16u) {
+            menu_text(p, 153, y + 52, 616, desc, F_XS, dbud, 0, dink);
+        }
+        if (!focused && i + 1u < ASTRA_PACK_ROWS) {
+            box(p, 137, y + (int)ASTRA_PACK_H - 1, 503, 1, &t->divider);
+        }
+    }
+
+    char warn[36];
+    if (astra_active_warning(s, warn) && p->commands < 1800u) {
+        static const struct astra_color c_mwarn = {34, 14, 14, 240};
+        box(p, 137, 454, 503, 26, &c_mwarn);
+        box(p, 137, 454, 503, 1, &c_red);
+        text_center(p, 145, 632, 461, warn, F_XS, 0, 1, &c_amber);
+    }
+}
+
 /* Right-pane Category / Option selection view (x = 137..639, y = 60..479). */
 static void draw_popup_pane(struct painter *p, const struct astra_state *s,
                             const struct astra_theme *t)
 {
+    if (s->popup == ASTRA_POP_PACK) {
+        draw_pack_pane(p, s, t);
+        return;
+    }
     if (s->popup == ASTRA_POP_PET) {
         draw_pet_pane(p, s, t);
         return;
@@ -628,5 +710,13 @@ static void menu(struct painter *p, const struct astra_state *s, const struct as
 
     if (s->rail_focus) {
         box(p, 137, 60, 503, 420, is_light ? &c_scrim_lt : &c_scrim_dk);
+    }
+
+    char warn[36];
+    if (astra_active_warning(s, warn) && p->commands < 1800u) {
+        static const struct astra_color c_mwarn = {34, 14, 14, 240};
+        box(p, 137, 454, 503, 26, &c_mwarn);
+        box(p, 137, 454, 503, 1, &c_red);
+        text_center(p, 145, 632, 461, warn, F_XS, 0, 1, &c_amber);
     }
 }

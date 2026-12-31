@@ -33,14 +33,17 @@ struct astra_runtime {
     uint32_t obj_base, hist_holder, last_hist_ms, hist_cmd_ms, hist_sum;
     uint32_t settle_ms, max_draw_ms, max_gap_ms;
     uint32_t polled, pb_polled, batt_polled, ev_polled, rec_start_ms, rec_time_known;
+    uint32_t sh_sync_ms, conflict_until_ms;
     int32_t last_pb;
     void *mgr;
     uint32_t mgr_get, mgr_gray, mgr_vgray, mgr_vdis, mgr_vinv, mgr_set;
     uint64_t sony_valid, sony_gray;
     uint32_t upm_id;
-    uint16_t live_fps;
+    uint16_t live_fps, sh_last_fps, sh_last_den;
     uint8_t last_menu_tab, settle_pending, settle_slot, upm_ready, upm_awake;
     uint8_t cam_hot, card_full, is_night, disk_init, aux_tick, hist_mine;
+    uint8_t sh_last_mode, sh_sync_left, sh_stall;
+    char conflict_msg[36];
     /* 3-frame integer ease-out focus highlight state (kept for compatibility). */
     uint8_t focus_init, focus_anim, focus_prev_tab;
     int16_t rail_y, focus_x, focus_y;
@@ -190,7 +193,7 @@ static unsigned udiv32(unsigned num, unsigned den)
 static void poll_histogram(struct astra_state *s, struct astra_runtime *r, uint32_t now)
 {
     if (!(r->ext_flags & EXT_HIST)) return;
-    if (!ASTRA_WAVE_ON(s)) {
+    if (!ASTRA_WAVE_ON(s) && !ASTRA_CLIP_ALERT(s)) {
         if (r->hist_mine) { hist_cmd(r->obj_base, 0u); r->hist_mine = 0u; }
         s->valid &= ~ASTRA_VALID_WAVE;
         return;
@@ -381,6 +384,157 @@ static uint16_t fps_from_mrec(int32_t mrec)
     case 27: case 28: case 29: return 120u;
     default: return 0u;
     }
+}
+
+/* Nominal Sony 1/3-stop movie shutter denominators (1/8000 .. 1/4). */
+static const uint16_t sh_dens[34] = {
+    8000u, 6400u, 5000u, 4000u, 3200u, 2500u, 2000u, 1600u, 1250u, 1000u, 800u, 640u,
+    500u, 400u, 320u, 250u, 200u, 160u, 125u, 100u, 80u, 60u, 50u, 40u,
+    30u, 25u, 20u, 15u, 13u, 10u, 8u, 6u, 5u, 4u
+};
+static const uint16_t sh_angle_req_x10[5] = { 0u, 1800u, 900u, 3600u, 1728u };
+
+static uint32_t fps_to_milli(uint32_t fps)
+{
+    if (fps == 24u)  return 23976u;
+    if (fps == 30u)  return 29970u;
+    if (fps == 60u)  return 59940u;
+    if (fps == 120u) return 119880u;
+    return fps * 1000u;
+}
+
+static uint32_t sh_angle_x10(uint32_t fps_milli, uint32_t num, uint32_t den)
+{
+    if (!fps_milli || !num || !den) return 0u;
+    /* Effective angle in tenths of a degree: 3600 * (fps_milli/1000) * (num/den). */
+    uint32_t n = 36u * fps_milli;
+    if (num > 1u) {
+        if (num > 100u) return 3600u;
+        n *= num;
+    }
+    uint32_t d = 10u * den;
+    return udiv32(n + (d >> 1), d);
+}
+
+static uint16_t sh_pick_den(uint32_t fps, unsigned angle_mode)
+{
+    if (!fps || angle_mode == 0u || angle_mode >= 5u) return 0u;
+    uint32_t fm = fps_to_milli(fps);
+    uint32_t req = sh_angle_req_x10[angle_mode];
+    uint32_t best_d = 0xffffffffu, best_eff = 0u;
+    uint16_t best_den = 0u;
+    for (unsigned i = 0u; i < 34u; ++i) {
+        uint32_t eff = sh_angle_x10(fm, 1u, sh_dens[i]);
+        if (eff > 3600u) continue;
+        uint32_t d = eff > req ? (eff - req) : (req - eff);
+        if (d < best_d || (d == best_d && eff < best_eff)) {
+            best_d = d;
+            best_eff = eff;
+            best_den = sh_dens[i];
+        }
+    }
+    return best_den;
+}
+
+void astra_shutter_sync_reset(struct astra_state *s)
+{
+    if (!s) return;
+    struct astra_runtime *r = runtime(s);
+    r->sh_last_mode = 0xffu;
+    r->sh_last_fps = 0u;
+    r->sh_sync_left = 16u;
+    r->sh_stall = 0u;
+    r->sh_sync_ms = 0u;
+}
+
+void astra_shutter_angle_info(const struct astra_state *s, unsigned *deg_x10, int *locked)
+{
+    if (deg_x10) *deg_x10 = 0u;
+    if (locked) *locked = 0;
+    if (!s) return;
+    uint32_t fps = astra_sony_fps(s);
+    if (!fps || !(s->valid & ASTRA_VALID_SHUTTER) || !s->shutter_den || !s->shutter_num) return;
+    uint32_t eff = sh_angle_x10(fps_to_milli(fps), s->shutter_num, s->shutter_den);
+    if (eff > 9999u) eff = 9999u;
+    if (deg_x10) *deg_x10 = eff;
+    unsigned mode = ASTRA_SHUTTER_ANGLE(s);
+    if (mode > 0u && mode < 5u && locked) {
+        uint16_t tgt = sh_pick_den(fps, mode);
+        if (s->shutter_num == 1u && s->shutter_den == tgt) {
+            *locked = 1;
+        } else {
+            uint32_t req = sh_angle_req_x10[mode];
+            uint32_t d = eff > req ? (eff - req) : (req - eff);
+            *locked = (d <= 150u) ? 1 : 0;
+        }
+    }
+}
+
+void astra_telemetry_note_conflict(struct astra_state *s, const char *msg)
+{
+    if (!s || !msg) return;
+    struct astra_runtime *r = runtime(s);
+    unsigned i = 0u;
+    while (i < 35u && msg[i]) { r->conflict_msg[i] = msg[i]; ++i; }
+    r->conflict_msg[i] = 0;
+    r->conflict_until_ms = s->tick_ms + 3200u;
+    astra_telemetry_wake(s, s->tick_ms);
+}
+
+int astra_telemetry_conflict_toast(const struct astra_state *s, char out[36])
+{
+    if (!s || !out) return 0;
+    const struct astra_runtime *r = runtime_ro(s);
+    if (!r->conflict_until_ms || !r->conflict_msg[0]) return 0;
+    if ((int32_t)(r->conflict_until_ms - s->tick_ms) <= 0) return 0;
+    unsigned i = 0u;
+    while (i < 35u && r->conflict_msg[i]) { out[i] = r->conflict_msg[i]; ++i; }
+    out[i] = 0;
+    return i > 0u;
+}
+
+static int ensure_mgr(struct astra_runtime *r);
+
+/* Auto-sync Sony shutter speed via verified CmnViewProcessDataMgr::setValue(0x15b, 1=faster/0=slower)
+ * ONLY when FPS or Shutter Angle preset changes, never while recording or fighting manual dial tweaks. */
+static void poll_shutter_angle(struct astra_state *s, struct astra_runtime *r, uint32_t now)
+{
+    unsigned mode = ASTRA_SHUTTER_ANGLE(s);
+    if (!mode || !(s->valid & ASTRA_VALID_MODE) || !s->mode || s->recording || !r->live_fps) {
+        r->sh_sync_left = 0u;
+        return;
+    }
+    if (mode != r->sh_last_mode || r->live_fps != r->sh_last_fps) {
+        r->sh_last_mode = (uint8_t)mode;
+        r->sh_last_fps = r->live_fps;
+        r->sh_sync_left = 16u;
+        r->sh_stall = 0u;
+        r->sh_last_den = 0u;
+    }
+    if (!r->sh_sync_left || !(s->valid & ASTRA_VALID_SHUTTER) || !s->shutter_den) return;
+    if (r->sh_sync_ms && now - r->sh_sync_ms < 120u) return;
+
+    uint16_t tgt = sh_pick_den(r->live_fps, mode);
+    if (!tgt) { r->sh_sync_left = 0u; return; }
+    if (s->shutter_num == 1u && s->shutter_den == tgt) {
+        r->sh_sync_left = 0u;
+        return;
+    }
+    /* Detect stall (e.g., Movie Program/Aperture auto mode where shutter cannot be stepped). */
+    if (r->sh_last_den && s->shutter_den == r->sh_last_den) {
+        if (++r->sh_stall >= 3u) { r->sh_sync_left = 0u; return; }
+    } else {
+        r->sh_stall = 0u;
+    }
+    if (!ensure_mgr(r) || !r->mgr_set) { r->sh_sync_left = 0u; return; }
+
+    /* Current exposure = num/den; target = 1/tgt. Need faster if num/den > 1/tgt <=> num*tgt > den. */
+    int faster = (s->shutter_num * (uint32_t)tgt > s->shutter_den) ? 1 : 0;
+    typedef int (*set_t)(void *, uint32_t, uint32_t);
+    (void)((set_t)(uintptr_t)r->mgr_set)(r->mgr, 0x15bu, faster ? 1u : 0u);
+    r->sh_last_den = (uint16_t)(s->shutter_den > 65535u ? 65535u : s->shutter_den);
+    r->sh_sync_ms = now ? now : 1u;
+    --r->sh_sync_left;
 }
 
 static void notify_ui_thread(const struct astra_runtime *r)
@@ -1123,9 +1277,10 @@ void astra_telemetry_poll(struct astra_state *s, uint32_t now)
         }
     }
 
-    /* Live Stop Meter (~10Hz), Live Histogram (~5Hz), + 5s auxiliary cadence */
+    /* Live Stop Meter (~10Hz), Live Histogram (~5Hz), Shutter Angle Auto-Sync, + 5s auxiliary cadence */
     poll_meter(s, r, now);
     poll_histogram(s, r, now);
+    poll_shutter_angle(s, r, now);
     int due_5s = !r->batt_polled || (now - r->last_batt_ms >= 5000u);
     poll_battery(s, r, now);
     if (due_5s) {
@@ -1409,7 +1564,7 @@ void astra_telemetry_pace(struct astra_state *s, uint32_t now)
 
     uint32_t wake_age = now - __atomic_load_n(&r->wake_ms, __ATOMIC_ACQUIRE);
     if ((wake_age < 160u && pend_age >= 16u) ||
-        (ASTRA_WAVE_ON(s) && (r->ext_flags & EXT_HIST) && pend_age >= 200u) ||
+        ((ASTRA_WAVE_ON(s) || ASTRA_CLIP_ALERT(s)) && (r->ext_flags & EXT_HIST) && pend_age >= 200u) ||
         (s->recording && pend_age >= 1000u)) {
         *(volatile uint8_t *)(uintptr_t)addr = 1u;
         __atomic_store_n(&r->last_pend_ms, now, __ATOMIC_RELEASE);
@@ -1469,7 +1624,9 @@ void astra_telemetry_stop(struct astra_state *s)
     r->sony_valid = r->sony_gray = 0ull;
     r->upm_id = 0u;
     r->upm_ready = r->upm_awake = 0u;
-    r->live_fps = 0u;
+    r->live_fps = r->sh_last_fps = r->sh_last_den = 0u;
+    r->sh_last_mode = r->sh_sync_left = r->sh_stall = 0u;
+    r->conflict_until_ms = 0u; r->conflict_msg[0] = 0;
     r->batt_polled = r->pb_polled = r->focus_init = r->focus_anim = r->settle_pending = 0u;
     r->cam_hot = r->card_full = r->is_night = r->disk_init = r->aux_tick = 0u;
     r->usb_xfer_until_ms = 0u;

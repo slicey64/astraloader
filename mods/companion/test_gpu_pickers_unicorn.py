@@ -15,8 +15,11 @@ BASE,STACK,STOP,GE,CV,HUB,EV,FS=0x50000000,0x51000000,0x51010000,0x54000000,0x54
 REGS=[A.UC_ARM_REG_R0,A.UC_ARM_REG_R1,A.UC_ARM_REG_R2,A.UC_ARM_REG_R3]
 
 class Picker:
-    def __init__(self,kind,shift):
+    def __init__(self,kind,shift,vfs=None):
         self.kind=kind; self.film=kind=='film_sims_3d'
+        self.vfs=vfs or {}
+        self.heap_next=0x60000000; self.heap_maps={}
+        self.fds={}; self.next_fd=20
         self.u=u=Uc(UC_ARCH_ARM,UC_MODE_THUMB)
         folder=ROOT/'src'/kind/'build'
         raw=next(folder.glob('*.mod')).read_bytes()
@@ -78,9 +81,67 @@ class Picker:
             u.mem_write(u.reg_read(A.UC_ARM_REG_R1),struct.pack('<II',self.ms//1000,(self.ms%1000)*1000000))
         elif nr==5:
             ptr=u.reg_read(A.UC_ARM_REG_R0)
-            path=bytes(u.mem_read(ptr,64)).split(b'\0',1)[0]
-            ret=(-2 if path==b'/dev/mem' else 10) & 0xffffffff
-        elif nr not in (4,6,162): raise AssertionError(('unexpected syscall',nr))
+            path=bytes(u.mem_read(ptr,160)).split(b'\0',1)[0].decode('ascii','replace')
+            if path=='/dev/mem':
+                ret=(-2)&0xffffffff
+            elif path in self.vfs:
+                fd=self.next_fd; self.next_fd+=1
+                val=self.vfs[path]
+                if isinstance(val,dict):
+                    self.fds[fd]=('dir',list(val.keys()),0)
+                else:
+                    self.fds[fd]=('file',val,0)
+                ret=fd
+            elif path.startswith('/tmp_bt/luts') or path.startswith('/tmp_bt/presets'):
+                ret=(-2)&0xffffffff
+            else:
+                ret=10
+        elif nr==3:
+            fd,buf,cnt=(u.reg_read(r) for r in REGS[:3])
+            ent=self.fds.get(fd)
+            if ent and ent[0]=='file':
+                data,pos=ent[1],ent[2]
+                chunk=data[pos:pos+cnt]
+                if chunk: u.mem_write(buf,chunk)
+                self.fds[fd]=('file',data,pos+len(chunk))
+                ret=len(chunk)
+            else:
+                ret=0
+        elif nr==217:
+            fd,buf,cnt=(u.reg_read(r) for r in REGS[:3])
+            ent=self.fds.get(fd)
+            if ent and ent[0]=='dir':
+                names,idx=ent[1],ent[2]
+                out=bytearray()
+                while idx<len(names):
+                    nm=names[idx].encode('ascii')+b'\0'
+                    reclen=(19+len(nm)+7)&~7
+                    if len(out)+reclen>cnt: break
+                    rec=struct.pack('<QqHB',idx+1,idx+1,reclen,8)+nm
+                    rec+=b'\0'*(reclen-len(rec))
+                    out.extend(rec); idx+=1
+                if out: u.mem_write(buf,bytes(out))
+                self.fds[fd]=('dir',names,idx)
+                ret=len(out)
+            else:
+                ret=0
+        elif nr==192:
+            length=(u.reg_read(A.UC_ARM_REG_R1)+4095)&~4095
+            if length==0: length=4096
+            addr=self.heap_next; self.heap_next+=length+0x1000
+            u.mem_map(addr,length); u.mem_write(addr,b'\0'*length)
+            self.heap_maps[addr]=length
+            ret=addr
+        elif nr==91:
+            addr=u.reg_read(A.UC_ARM_REG_R0)
+            if addr in self.heap_maps:
+                u.mem_unmap(addr,self.heap_maps.pop(addr))
+            ret=0
+        elif nr==6:
+            fd=u.reg_read(A.UC_ARM_REG_R0)
+            self.fds.pop(fd,None)
+            ret=0
+        elif nr not in (4,162): raise AssertionError(('unexpected syscall',nr))
         u.reg_write(A.UC_ARM_REG_R0,ret)
     def call(self,name,*args):
         addr=BASE+self.syms[name] if isinstance(name,str) else name
@@ -100,7 +161,7 @@ class Picker:
         assert self.read(off,2)==b'\1\1' and self.read(18,1)==bytes((owner,))
         assert struct.unpack('<I',self.u.mem_read(HUB+8+4*owner,4))[0]==(BASE+self.syms[prefix+'_post_render_cb'])|1
         self.rects.clear(); self.call(prefix+'_post_render_cb')
-        assert 1<len(self.rects)<=320
+        assert 1<len(self.rects)<=680
         assert all(0<=x and 358<=y and x+w<=640 and y+h<=426 for x,y,w,h in self.rects)
         peak=len(self.rects); applied=len(self.applied); calls=len(self.syscalls)
         before=self.wakes
@@ -156,7 +217,7 @@ class Picker:
             self.rects.clear(); self.paint.clear()
             self.call(prefix+'_post_render_cb')
             peak=max(peak,len(self.rects))
-            assert len(self.rects)<=320
+            assert len(self.rects)<=680
             assert all(0<=x and 358<=y and x+w<=640 and y+h<=426 for x,y,w,h in self.rects)
         self.call(prefix+'_life',0)
         print(f'PASS {prefix}: all {57 if self.film else 77} indices, peak {peak} fillRect calls')

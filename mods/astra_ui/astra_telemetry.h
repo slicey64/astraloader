@@ -93,6 +93,7 @@ unsigned astra_sony_options(const struct astra_state *s, unsigned slot,
                             uint32_t values[32], uint8_t locked[32], unsigned *selected);
 int astra_sony_select(struct astra_state *s, unsigned slot, uint32_t value);
 uint32_t astra_sony_fps(const struct astra_state *s);
+void astra_shutter_sync_reset(struct astra_state *s);
 
 /* Live View value transitions & 3-frame integer ease-out menu focus indicator. */
 unsigned astra_anim_ease(const struct astra_state *s, unsigned kind, int *dir_out, int *amp_out);

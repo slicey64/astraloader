@@ -19,10 +19,14 @@
 
 #define ASD_SECTOR        512u
 #define ASD_IO_CHUNK      4096u
-#define ASD_MAX_MODS      48u
-#define ASD_MAX_MOD_BYTES (2u * 1024u * 1024u)
-#define ASD_MAX_TAR_BYTES (4u * 1024u * 1024u)
-#define ASD_MAX_CFG_BYTES 4096u
+#define ASD_MAX_MODS         48u
+#define ASD_MAX_MOD_BYTES    (2u * 1024u * 1024u)
+#define ASD_MAX_TAR_BYTES    (4u * 1024u * 1024u)
+#define ASD_MAX_CFG_BYTES    4096u
+#define ASD_MAX_LUTS         16u
+#define ASD_MAX_LUT_BYTES    (2u * 1024u * 1024u)
+#define ASD_MAX_PRESETS      16u
+#define ASD_MAX_PRESET_BYTES (32u * 1024u)
 #define ASD_FAT32_EOC     0x0ffffff8u
 #define ASD_EXFAT_EOC     0xfffffff8u
 
@@ -56,6 +60,8 @@ struct asd_result {
     int      mode;           /* 1 = loose /MODS/, 2 = legacy MLV2.TAR */
     uint32_t mods_staged;
     int      has_auto_cfg;
+    uint32_t luts_staged;
+    uint32_t presets_staged;
 };
 
 struct asd_scratch {
@@ -753,10 +759,77 @@ static int asd_is_disabled(int fd, const struct asd_fs *fs, struct asd_scratch *
     return 0;
 }
 
+/* ---- Stage auxiliary user folders: SD:/LUTS/ (.cube/.lut/.zplook) and SD:/PRESETS/ (.preset/.cfg/.ini/.txt) ---- */
+static int asd_ends_ci(const char *s, const char *suf) {
+    unsigned sl = 0, fl = 0;
+    while (s[sl]) sl++;
+    while (suf[fl]) fl++;
+    if (sl <= fl) return 0;
+    for (unsigned i = 0; i < fl; i++) {
+        if (asd_lower(s[sl - fl + i]) != asd_lower(suf[i])) return 0;
+    }
+    return 1;
+}
+
+struct asd_aux_ctx {
+    int fd;
+    const struct asd_fs *fs;
+    struct asd_scratch *sc;
+    const char *out_dir;
+    uint32_t staged;
+    uint32_t max_files;
+    uint32_t max_bytes;
+    int kind; /* 1 = LUTS, 2 = PRESETS */
+};
+
+static int asd_stage_aux_cb(const char *name, const struct asd_entry *ent, void *v) {
+    struct asd_aux_ctx *ac = (struct asd_aux_ctx *)v;
+    if (ent->directory || !ent->bytes || ent->bytes > ac->max_bytes) return 0;
+    if (!asd_safe_plain_name(name) || ac->staged >= ac->max_files) return 0;
+    int match = 0;
+    if (ac->kind == 1) {
+        match = asd_ends_ci(name, ".cube") || asd_ends_ci(name, ".lut") || asd_ends_ci(name, ".zplook");
+    } else {
+        match = asd_ends_ci(name, ".preset") || asd_ends_ci(name, ".cfg") ||
+                asd_ends_ci(name, ".ini") || asd_ends_ci(name, ".txt");
+    }
+    if (!match) return 0;
+    char out_path[160];
+    asd_join(out_path, sizeof(out_path), ac->out_dir, name);
+    if (asd_extract_file(ac->fd, ac->fs, ac->sc, *ent, out_path, ac->max_bytes, 0, 0) == 0) {
+        ac->staged++;
+    }
+    return 0;
+}
+
+static uint32_t asd_stage_aux_folder(int fd, const struct asd_fs *fs, struct asd_scratch *sc,
+                                     const struct asd_entry *mods_ent, const char *folder_name,
+                                     const char *out_dir, uint32_t max_files, uint32_t max_bytes, int kind) {
+    if (!out_dir) return 0u;
+    struct asd_entry dir_ent;
+    int found = (asd_find(fd, fs, sc, 0, folder_name, &dir_ent) == 1 && dir_ent.directory);
+    if (!found && mods_ent && mods_ent->directory) {
+        found = (asd_find(fd, fs, sc, mods_ent, folder_name, &dir_ent) == 1 && dir_ent.directory);
+    }
+    if (!found) return 0u;
+    struct asd_aux_ctx ac;
+    ac.fd = fd;
+    ac.fs = fs;
+    ac.sc = sc;
+    ac.out_dir = out_dir;
+    ac.staged = 0u;
+    ac.max_files = max_files;
+    ac.max_bytes = max_bytes;
+    ac.kind = kind;
+    (void)asd_walk_dir(fd, fs, sc, &dir_ent, asd_stage_aux_cb, &ac);
+    return ac.staged;
+}
+
 /* ---- Stage from a single block device ---- */
-static int asd_stage_device(const char *dev_path, uint32_t expected_rdev, int slot_id,
-                            const char *mods_dir, const char *auto_cfg_out,
-                            struct asd_scratch *sc, struct asd_result *res) {
+static int asd_stage_device_ext(const char *dev_path, uint32_t expected_rdev, int slot_id,
+                                const char *mods_dir, const char *auto_cfg_out,
+                                const char *luts_dir, const char *presets_dir,
+                                struct asd_scratch *sc, struct asd_result *res) {
     int fd = asd_open_ro(dev_path);
     if (fd < 0) return ASD_RC_NOT_READY;
     if (!asd_check_blk_rdev(fd, expected_rdev)) { asd_close(fd); return ASD_RC_NOMODS; }
@@ -785,6 +858,10 @@ static int asd_stage_device(const char *dev_path, uint32_t expected_rdev, int sl
                         mc.has_auto_cfg = 1;
                 }
             }
+            res->luts_staged = asd_stage_aux_folder(fd, &fs, sc, &mods_ent, "LUTS", luts_dir,
+                                                    ASD_MAX_LUTS, ASD_MAX_LUT_BYTES, 1);
+            res->presets_staged = asd_stage_aux_folder(fd, &fs, sc, &mods_ent, "PRESETS", presets_dir,
+                                                       ASD_MAX_PRESETS, ASD_MAX_PRESET_BYTES, 2);
             asd_close(fd);
             res->slot_id = slot_id;
             res->mode = 1;
@@ -808,6 +885,10 @@ static int asd_stage_device(const char *dev_path, uint32_t expected_rdev, int sl
                 if (asd_extract_file(fd, &fs, sc, root_cfg, auto_cfg_out, ASD_MAX_CFG_BYTES, 0, 0) == 0)
                     has_cfg = 1;
             }
+            res->luts_staged = asd_stage_aux_folder(fd, &fs, sc, 0, "LUTS", luts_dir,
+                                                    ASD_MAX_LUTS, ASD_MAX_LUT_BYTES, 1);
+            res->presets_staged = asd_stage_aux_folder(fd, &fs, sc, 0, "PRESETS", presets_dir,
+                                                       ASD_MAX_PRESETS, ASD_MAX_PRESET_BYTES, 2);
             asd_close(fd);
             res->slot_id = slot_id;
             res->mode = 2;
@@ -821,6 +902,12 @@ static int asd_stage_device(const char *dev_path, uint32_t expected_rdev, int sl
 
     asd_close(fd);
     return ASD_RC_NOMODS;
+}
+
+__attribute__((unused)) static int asd_stage_device(const char *dev_path, uint32_t expected_rdev, int slot_id,
+                            const char *mods_dir, const char *auto_cfg_out,
+                            struct asd_scratch *sc, struct asd_result *res) {
+    return asd_stage_device_ext(dev_path, expected_rdev, slot_id, mods_dir, auto_cfg_out, 0, 0, sc, res);
 }
 
 /* ---- Presence check on the active slot (for optional hot-eject check / host tests) ---- */
@@ -843,17 +930,26 @@ static inline int asd_check_present(const char *dev_path, uint32_t expected_rdev
 }
 
 /* ---- Dual-slot probe: Slot 1 (/dev/mmcb1, 250:31) first, then Slot 2 (/dev/mmca1, 250:11) ---- */
-static int asd_stage_dual_slot(const char *slot1_dev, const char *slot2_dev,
-                               const char *mods_dir, const char *auto_cfg_out,
-                               struct asd_scratch *sc, struct asd_result *res) {
+static int asd_stage_dual_slot_ext(const char *slot1_dev, const char *slot2_dev,
+                                   const char *mods_dir, const char *auto_cfg_out,
+                                   const char *luts_dir, const char *presets_dir,
+                                   struct asd_scratch *sc, struct asd_result *res) {
     asd_zero(res, sizeof(*res));
-    int r1 = asd_stage_device(slot1_dev, 0xfa1fu /* 250:31 Slot 1 */, 1, mods_dir, auto_cfg_out, sc, res);
+    int r1 = asd_stage_device_ext(slot1_dev, 0xfa1fu /* 250:31 Slot 1 */, 1,
+                                  mods_dir, auto_cfg_out, luts_dir, presets_dir, sc, res);
     if (r1 == ASD_RC_OK || r1 == ASD_RC_DISABLED || r1 == ASD_RC_BAD_SHA) return r1;
-    int r2 = asd_stage_device(slot2_dev, 0xfa0bu /* 250:11 Slot 2 */, 2, mods_dir, auto_cfg_out, sc, res);
+    int r2 = asd_stage_device_ext(slot2_dev, 0xfa0bu /* 250:11 Slot 2 */, 2,
+                                  mods_dir, auto_cfg_out, luts_dir, presets_dir, sc, res);
     if (r2 == ASD_RC_OK || r2 == ASD_RC_DISABLED || r2 == ASD_RC_BAD_SHA) return r2;
     /* If either slot returned NOT_READY (ENXIO), keep polling */
     if (r1 == ASD_RC_NOT_READY || r2 == ASD_RC_NOT_READY) return ASD_RC_NOT_READY;
     return ASD_RC_NOMODS;
+}
+
+__attribute__((unused)) static int asd_stage_dual_slot(const char *slot1_dev, const char *slot2_dev,
+                               const char *mods_dir, const char *auto_cfg_out,
+                               struct asd_scratch *sc, struct asd_result *res) {
+    return asd_stage_dual_slot_ext(slot1_dev, slot2_dev, mods_dir, auto_cfg_out, 0, 0, sc, res);
 }
 
 #endif /* ASTRA_SD_H */
