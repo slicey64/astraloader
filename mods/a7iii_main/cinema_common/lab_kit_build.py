@@ -26,8 +26,8 @@ BAD_RELOCS = {2, 21, 22, 24, 25, 26, 27, 38, 96}   # ABS32, GLOB_DAT, JUMP_SLOT,
 LIBS = {"libObj.so": (0x062C0000, 0x07F00000), "viewUnified2.so": (0x1436C000, 0x15000000), "libInfraFsys.so": (0x04C50000, 0x04E00000)}
 PARTS = ("BASE", "FILES", "CAMERA", "HISTO", "FOCUS")
 KIT_BSS = int(re.search(r"#define KIT_BSS (\d+)u", (HERE / "lab_kit.h").read_text())[1])
-CC = [sys.executable, "-m", "ziglang", "cc", "-target", "thumb-linux-gnueabi", "-mthumb", "-mcpu=cortex_a5",
-      "-mfloat-abi=softfp", "-mfpu=vfpv4-d16", "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib",
+CC = [sys.executable, "-m", "ziglang", "cc", "-target", "thumb-linux-gnueabi", "-mthumb", "-mcpu=cortex_a5-neon-vfp4-vfp3-vfp2-d32",
+      "-mfloat-abi=soft", "-mfpu=none", "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib",
       "-fno-stack-protector", "-fomit-frame-pointer", "-fno-jump-tables", "-Wall", "-Wextra", "-Werror", "-fpie", "-fvisibility=hidden"]
 
 
