@@ -1,0 +1,6 @@
+-r requirements.txt
+capstone==5.0.9
+pyelftools==0.33
+unicorn==2.1.4
+ziglang==0.13.0
+pillow>=10.0.0

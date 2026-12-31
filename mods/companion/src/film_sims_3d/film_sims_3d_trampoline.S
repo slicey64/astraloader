@@ -1,0 +1,94 @@
+.syntax unified
+.thumb
+.section .text
+
+/* ILCE-7M3 (FW 4.04) libObj.so EventManager::push(mgr, ev, notify) hook for FilmSims3D.mod.
+ * libObj.so ref base 0x062c0000; push at +0x00863f88 (ref VA 0x06b23f88).
+ *
+ * RecipeLab.mod owns the 12-byte hook at push+0. The loader refuses a second hook on bytes that
+ * are already patched (tgl_err 2 -> ERR), so FilmSims3D hooks push+0x14 (ref VA 0x06b23f9c)
+ * instead. RecipeLab's trampoline resumes at push+0xc and reaches this hook, so both chain.
+ * The 12 displaced bytes (verified in ILCE-7M3 4.04 libObj.so):
+ *   0x06b23f9c 01 28  cmp  r0, #1          r0 = byte 9 of the event (bl 0x06b23e74 just before)
+ *   0x06b23f9e 80 46  mov  r8, r0
+ *   0x06b23fa0 01 d0  beq  0x06b23fa6
+ *   0x06b23fa2 03 28  cmp  r0, #3
+ *   0x06b23fa4 36 d1  bne  0x06b24014
+ *   0x06b23fa6 20 46  mov  r0, r4
+ * Only one address outside the window enters it: 0x06b23f9c itself, the return address of the
+ * preceding bl, which lands on the first instruction of the loader's jump. Nothing that is
+ * still live is in r1-r3/r12 here (the bl clobbered them; ev is in r5, notify in r6, mgr in r4).
+ * Swallow = push's own epilogue (0x06b2402c): return 0, sp = r7 + 8, pop {r4-r8, pc}. */
+.balign 4
+.global fs3d_hook_entry
+.hidden fs3d_hook_entry
+.thumb_func
+fs3d_hook_entry:
+    push {r0, lr}
+    mov r0, r5
+    bl fs3d_event_filter
+    mov r3, r0
+    pop.w {r0, lr}
+    cbnz r3, 2f
+    cmp r0, #1
+    mov r8, r0
+    beq 1f
+    cmp r0, #3
+    beq 1f
+    ldr.w pc, fs3d_resume_exit
+1:  mov r0, r4
+    ldr.w pc, fs3d_resume_body
+2:  movs r0, #0
+    add.w r7, r7, #8
+    mov sp, r7
+    pop.w {r4, r5, r6, r7, r8, pc}
+
+/* Resume addresses (ref VA | 1), relocated by RLC1 against libObj.so. */
+.balign 4
+.global fs3d_resume_body
+.hidden fs3d_resume_body
+fs3d_resume_body:
+    .word 0x06b23fa9
+.global fs3d_resume_exit
+.hidden fs3d_resume_exit
+fs3d_resume_exit:
+    .word 0x06b24015
+
+/* libObj.so (ILCE-7M3 4.04, ref base 0x062c0000) GPU / GraphicsEngine API table, relocated by RLC1.
+ *   [0] +0x5e1079 Thumb  ux::gfxeng::GraphicsEngine::sys_getInstance()
+ *   [1] +0x5e1427 Thumb  ux::gfxeng::GraphicsEngine::postRender() (16-byte firmware fingerprint only)
+ *   [2] +0x60dfb1 Thumb  ux_get_canvas()
+ *   [3] +0x611fb5 Thumb  ux_set_scissor(int16_t x, int16_t y, uint16_t w, uint16_t h)
+ *   [4] +0x6120e9 Thumb  ux_begin_scene(const void *clear_color_or_null)
+ *   [5] +0x61211f Thumb  ux_end_scene()
+ *   [6] +0x812345 Thumb  GraphicsContext3DOGL::fillRect(canvas, const CColor *, const Rect16 *) */
+.balign 4
+.global fs3d_obj_api
+.hidden fs3d_obj_api
+fs3d_obj_api:
+    .word 0x068a1079
+    .word 0x068a1427
+    .word 0x068cdfb1
+    .word 0x068d1fb5
+    .word 0x068d20e9
+    .word 0x068d211f
+    .word 0x06ad2345
+
+    .word 0x068d4ca9    /* verified pending redraw */
+    .word 0x06b25225    /* verified UI pipe wake */
+    .word 0x1465b585    /* isPlaybackOpen, viewUnified2 */
+    .word 0x06bb9053    /* UpmWrapper::GenerateId */
+    .word 0x06bb903d    /* ReleaseId */
+    .word 0x06bb9011    /* SetDisableAutoPowerOff */
+    .word 0x06bb8fe5    /* ClearDisableAutoPowerOff */
+    .word 0x1465efcd    /* stock Menu existence */
+
+.balign 4
+.global fs3d_trampoline_end
+.hidden fs3d_trampoline_end
+.thumb_func
+fs3d_trampoline_end:
+    bx lr
+    .balign 4
+
+.section .note.GNU-stack,"",%progbits

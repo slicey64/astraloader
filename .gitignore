@@ -1,0 +1,123 @@
+# ==============================================================================
+# Sony Proprietary Firmware, Dumps & Camera-Extracted Binaries (NEVER COMMIT)
+# ==============================================================================
+firmware/
+firmware_extraction/
+a7iii_dump/
+dumps/
+extracted/
+lib/
+lib2/
+libObj.so
+viewUnified2.so
+libtestcmd.so
+libJit.so
+av-cam.bin
+nflasha*
+*bootrom*
+*BOOTROM*
+*emmc*
+Backup.bin
+Backup.bak
+nflasha5_hdr.bak
+*.dmp
+*.img
+*.raw
+*.rom
+*.ubi
+*.ubifs
+*.squashfs
+*.ext2
+*.ext4
+*.vfat
+*.dat
+*.DAT
+ASTRA_PET.DAT
+
+# ==============================================================================
+# Camera Logs, USB Receipts & Local Test Outputs
+# ==============================================================================
+camera_logs/
+logs/
+*.log
+receipt
+receipt.txt
+a7m3_ram_test_log.json
+verification/results.json
+
+# ==============================================================================
+# Compiler Intermediates & Local Build Output (allow only release dist/ artifacts)
+# ==============================================================================
+build/
+**/build/
+**/build_*/
+*.o
+*.obj
+*.elf
+*.d
+*.map
+*.lst
+*.su
+*.a
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Ignore all shared libraries, raw bins, and .mod files except staged dist/ bundle
+*.so
+!dist/astra_loader.so
+!dist/astra_usb_helper.so
+
+*.bin
+!dist/astra_core.bin
+
+*.mod
+!dist/SD_CARD_MODS/*.mod
+
+# Archives / legacy tarballs
+*.tar
+*.TAR
+*.zip
+*.gz
+*.tgz
+*.xz
+*.7z
+MLV2.TAR
+MLV2.SHA
+
+# ==============================================================================
+# Python / Virtual Environments / Caches
+# ==============================================================================
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+*.egg-info/
+dist-info/
+
+# ==============================================================================
+# macOS / Windows / Linux / Editors / Secrets
+# ==============================================================================
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.env
+.env.*
+*.pem
+*.key
+*.secret

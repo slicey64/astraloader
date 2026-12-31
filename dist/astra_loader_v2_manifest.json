@@ -1,0 +1,45 @@
+{
+  "target": "ILCE-7M3",
+  "firmware": "4.04",
+  "version": "AstraLoader v2 (native in-process)",
+  "injection_method": "/setting/mode/dmode + /setting/env.txt (zero /etc writes, zero guard, zero ptrace)",
+  "install_methods": [
+    "Plain USB-C (install_astra_loader_v2_usb.py + astra_usb_helper.so \u2014 zero ESP32 multi-connector)",
+    "Multi-connector recovery shell (install_astra_loader_v2.sh)"
+  ],
+  "sd_slots": [
+    "Slot 1 (/dev/mmcb1, 250:31)",
+    "Slot 2 (/dev/mmca1, 250:11)"
+  ],
+  "sd_modes": [
+    "Loose SD:/MODS/*.mod + optional AUTO.CFG (primary)",
+    "Legacy SD:/MLV2.TAR + MLV2.SHA (fallback)"
+  ],
+  "max_mods": 48,
+  "files": {
+    "astra_loader.so": {
+      "bytes": 23260,
+      "sha256": "2fbaf1a97298b6c769634ae53fb3462be232573fa17e0ac3b8002891c1a6c36b"
+    },
+    "astra_core.bin": {
+      "bytes": 20792,
+      "sha256": "47c378cbbd75de38cab8838ef848e3e446e13b95cab455c471929ff368effbe0"
+    },
+    "astra_usb_helper.so": {
+      "bytes": 11332,
+      "sha256": "47af046c29ee3140ee97ae0d7c36a2bc3e453a8ae588d8716a8ac9fda62ddbb1"
+    },
+    "install_astra_loader_v2_usb.py": {
+      "bytes": 9021,
+      "sha256": "18c5e3c1acf84cc2bea8216009482789e9e1972594e1490fd814abfe420ce687"
+    },
+    "install_astra_loader_v2.sh": {
+      "bytes": 9568,
+      "sha256": "212598022605ab99e031d600e075ed0320a8aae3d847806e9a892f7944c5ba23"
+    },
+    "astra_loader_v2_checksums.txt": {
+      "bytes": 249,
+      "sha256": "58b37de62bd5900023ba5c5f5d476f5294492993c7e56c9747163a43046a5564"
+    }
+  }
+}
