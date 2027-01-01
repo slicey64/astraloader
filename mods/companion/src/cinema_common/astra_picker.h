@@ -132,13 +132,19 @@ static inline int picker_input(volatile struct picker_state *q,volatile uint32_t
         if (q->enter_release && id==0x15010061u) { q->enter_release=0u; return 1; }
         return 0;
     }
-    if (id==0x15010072u || id==0x15010082u || id==0x15010092u || id==0x150100a2u) {
-        if (!picker_push(q,id)) return 0;
+    if (id==0x15010072u || id==0x15010082u || id==0x15010092u || id==0x150100a2u ||
+        id==0x150104e2u || id==0x150104d2u || id==0x150104c2u || id==0x150104b2u) {
+        uint32_t mapped = id==0x150104e2u ? 0x15010072u
+                        : id==0x150104d2u ? 0x15010082u
+                        : id==0x150104c2u ? 0x15010092u
+                        : id==0x150104b2u ? 0x150100a2u : id;
+        if (!picker_push(q,mapped)) return 0;
         q->activity=1u;
         return 1;
     }
-    if (id==0x15010071u || id==0x15010081u || id==0x15010091u || id==0x150100a1u) return 1;
-    if (id==0x15010062u) {
+    if (id==0x15010071u || id==0x15010081u || id==0x15010091u || id==0x150100a1u ||
+        id==0x150104e1u || id==0x150104d1u || id==0x150104c1u || id==0x150104b1u) return 1;
+    if (id==0x15010062u || id==0x15010462u) {
         q->enter_release=1u; *armed=0u; astra_mbox_release(m,(uint8_t)owner); return 1;
     }
     if (id==0x15070050u || (id&0xfffff000u)==0x11012000u ||
@@ -183,14 +189,20 @@ static inline void picker_text(struct picker_paint *p,int x,int y,int right,cons
     const uint32_t *rect=size==2?astra_lg_rects:size==1?astra_md_rects:astra_xs_rects;
     int cap=size==2?ASTRA_LG_CAP_OFF:size==1?ASTRA_MD_CAP_OFF:ASTRA_XS_CAP_OFF;
     int space=size==2?ASTRA_LG_SPACE:size==1?ASTRA_MD_SPACE:ASTRA_XS_SPACE;
+    struct picker_color aa_c={c->r,c->g,c->b,(uint8_t)(((unsigned)c->a*112u)>>8)};
     for (unsigned k=0;s[k] && k<32u;k++) {
         unsigned ch=(unsigned char)s[k];
         if (ch<ASTRA_FONT_FIRST || ch>=ASTRA_FONT_FIRST+ASTRA_FONT_COUNT) { x+=space; continue; }
         unsigned g=ch-ASTRA_FONT_FIRST;
-        if (x+adv[g]>right || p->calls+off[g+1]-off[g]>PICKER_MAX_CALLS) break;
+        unsigned core=0u;
+        for (unsigned j=off[g];j<off[g+1];j++) if (!(rect[j]&0x80000000u)) ++core;
+        if (x+adv[g]>right || p->calls+core>PICKER_MAX_CALLS) break;
+        int do_aa=(size==2) && (p->calls+(off[g+1]-off[g])<=PICKER_MAX_CALLS);
         for (unsigned j=off[g];j<off[g+1];j++) {
             uint32_t r=rect[j];
-            picker_box(p,x+(int)(r&255u),y-cap+(int)((r>>8)&255u),(int)((r>>16)&255u),(int)(r>>24),c);
+            int is_aa=(r&0x80000000u)!=0u;
+            if (is_aa && !do_aa) continue;
+            picker_box(p,x+(int)(r&255u),y-cap+(int)((r>>8)&255u),(int)((r>>16)&255u),(int)((r>>24)&127u),is_aa?&aa_c:c);
         }
         x+=adv[g];
     }

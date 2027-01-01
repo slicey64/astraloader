@@ -113,7 +113,7 @@ def load_font(candidates, size):
     raise RuntimeError(f'No matching system font found among {candidates}')
 
 
-def raster_char(font, ch, canvas_w, canvas_h, origin_x, baseline_y, thresh):
+def raster_char(font, ch, canvas_w, canvas_h, origin_x, baseline_y, thresh, aa_lo=None):
     buf = (ctypes.c_uint8 * (canvas_w * canvas_h))()
     cs = cg.CGColorSpaceCreateDeviceGray()
     ctx = cg.CGBitmapContextCreate(buf, canvas_w, canvas_h, 8, canvas_w, cs, 0)
@@ -135,7 +135,12 @@ def raster_char(font, ch, canvas_w, canvas_h, origin_x, baseline_y, thresh):
     cg.CGColorSpaceRelease(cs)
     grid = [[1 if buf[y * canvas_w + x] >= thresh else 0 for x in range(canvas_w)]
             for y in range(canvas_h)]
-    return grid, adv.width
+    if aa_lo is None:
+        aa_grid = [[0] * canvas_w for _ in range(canvas_h)]
+    else:
+        aa_grid = [[1 if aa_lo <= buf[y * canvas_w + x] < thresh else 0 for x in range(canvas_w)]
+                   for y in range(canvas_h)]
+    return grid, aa_grid, adv.width
 
 
 def maximal_rect_cover(grid):
@@ -189,22 +194,22 @@ def maximal_rect_cover(grid):
     return rects
 
 
-def build_font(name, candidates, size, thresh):
+def build_font(name, candidates, size, thresh, aa_lo=None):
     font, ps_name = load_font(candidates, size)
     canvas_w, canvas_h = 44, 44
     origin_x, baseline_y = 4, 10
 
-    h_grid, _ = raster_char(font, 'H', canvas_w, canvas_h, origin_x, baseline_y, thresh)
+    h_grid, _, _ = raster_char(font, 'H', canvas_w, canvas_h, origin_x, baseline_y, thresh, aa_lo)
     h_ys = [y for y in range(canvas_h) if any(h_grid[y])]
     cap_top = min(h_ys)
     cap_bot = max(h_ys)
     cap_height = cap_bot - cap_top + 1
 
-    _, space_adv = raster_char(font, ' ', canvas_w, canvas_h, origin_x, baseline_y, thresh)
+    _, _, space_adv = raster_char(font, ' ', canvas_w, canvas_h, origin_x, baseline_y, thresh, aa_lo)
     digit_advs = []
     digit_ink_widths = []
     for d in '0123456789':
-        grid, da = raster_char(font, d, canvas_w, canvas_h, origin_x, baseline_y, thresh)
+        grid, _, da = raster_char(font, d, canvas_w, canvas_h, origin_x, baseline_y, thresh, aa_lo)
         digit_advs.append(da)
         xs = [x for x in range(canvas_w) if any(grid[y][x] for y in range(canvas_h))]
         digit_ink_widths.append(max(xs)-min(xs)+1 if xs else 0)
@@ -213,11 +218,11 @@ def build_font(name, candidates, size, thresh):
     raw_glyphs = {}
     min_y = cap_top
     for ch in CHARS:
-        grid, adv = raster_char(font, ch, canvas_w, canvas_h, origin_x, baseline_y, thresh)
-        ys = [y for y in range(canvas_h) if any(grid[y])]
+        grid, aa_grid, adv = raster_char(font, ch, canvas_w, canvas_h, origin_x, baseline_y, thresh, aa_lo)
+        ys = [y for y in range(canvas_h) if any(grid[y]) or any(aa_grid[y])]
         if ys:
             min_y = min(min_y, min(ys))
-        raw_glyphs[ch] = (grid, adv)
+        raw_glyphs[ch] = (grid, aa_grid, adv)
 
     y_origin = min(cap_top, min_y)
     cap_offset = cap_top - y_origin
@@ -228,7 +233,7 @@ def build_font(name, candidates, size, thresh):
     max_h = 0
 
     for ch in CHARS:
-        grid, adv = raw_glyphs[ch]
+        grid, aa_grid, adv = raw_glyphs[ch]
         is_digit = '0' <= ch <= '9'
         int_adv = tab_digit_adv if is_digit else max(3, int(round(adv)))
         if is_digit:
@@ -241,24 +246,49 @@ def build_font(name, candidates, size, thresh):
                 x_shift = origin_x
         else:
             x_shift = origin_x
-            xs = [x for x in range(canvas_w) if any(grid[y][x] for y in range(canvas_h))]
+            xs = [x for x in range(canvas_w) if any(grid[y][x] or aa_grid[y][x] for y in range(canvas_h))]
             if xs and min(xs) < x_shift:
                 x_shift = min(xs)
 
         cropped = []
+        cropped_aa = []
         for y in range(y_origin, canvas_h):
             row = [grid[y][x] if 0 <= x < canvas_w else 0 for x in range(x_shift, canvas_w)]
+            row_aa = [aa_grid[y][x] if 0 <= x < canvas_w else 0 for x in range(x_shift, canvas_w)]
             cropped.append(row)
+            cropped_aa.append(row_aa)
 
         rects = maximal_rect_cover(cropped)
-        for rx, ry, rw, rh in rects:
-            if not is_digit and rx + rw > int_adv and ch not in ('/', 'f', 'j', 'y'):
-                int_adv = rx + rw + 1
-            if ry + rh > max_h:
-                max_h = ry + rh
-            assert 0 <= rx < 64 and 0 <= ry < 64 and 1 <= rw <= 64 and 1 <= rh <= 64
-            packed = (rx & 0xff) | ((ry & 0xff) << 8) | ((rw & 0xff) << 16) | ((rh & 0xff) << 24)
-            rects_packed.append(packed)
+        if aa_lo is not None:
+            # Keep every multi-pixel AA run PLUS every 1x1 pixel tucked into a core
+            # staircase corner (adjacent to >=2 orthogonal core pixels), eliminating
+            # stray edge fuzz while smoothing every diagonal and curve at ~half the rect cost.
+            ah, aw = len(cropped_aa), len(cropped_aa[0])
+            raw_aa = maximal_rect_cover(cropped_aa)
+            aa_rects = []
+            for rx, ry, rw, rh in raw_aa:
+                if rw * rh >= 2:
+                    aa_rects.append((rx, ry, rw, rh))
+                else:
+                    v_nb = (ry > 0 and cropped[ry - 1][rx]) or (ry + 1 < ah and cropped[ry + 1][rx])
+                    h_nb = (rx > 0 and cropped[ry][rx - 1]) or (rx + 1 < aw and cropped[ry][rx + 1])
+                    if v_nb and h_nb:
+                        aa_rects.append((rx, ry, rw, rh))
+            aa_rects.sort(key=lambda r: (r[2] * r[3], r[2] + r[3]), reverse=True)
+            aa_rects = aa_rects[:6]
+        else:
+            aa_rects = []
+        for is_aa, rlist in ((0, rects), (1, aa_rects)):
+            for rx, ry, rw, rh in rlist:
+                if not is_aa and not is_digit and rx + rw > int_adv and ch not in ('/', 'f', 'j', 'y'):
+                    int_adv = rx + rw + 1
+                if ry + rh > max_h:
+                    max_h = ry + rh
+                assert 0 <= rx < 64 and 0 <= ry < 64 and 1 <= rw <= 64 and 1 <= rh <= 64
+                packed = (rx & 0xff) | ((ry & 0xff) << 8) | ((rw & 0xff) << 16) | ((rh & 0x7f) << 24)
+                if is_aa:
+                    packed |= 0x80000000
+                rects_packed.append(packed)
 
         widths.append(int_adv)
         offsets.append(len(rects_packed))
@@ -301,9 +331,9 @@ def main():
         ('/System/Library/Fonts/HelveticaNeue.ttc', 'HelveticaNeue-Bold'),
     ]
 
-    xs = build_font('xs', candidates, size=15.5, thresh=112)
-    md = build_font('md', candidates, size=22.0, thresh=112)
-    lg = build_font('lg', candidates, size=26.5, thresh=112)
+    xs = build_font('xs', candidates, size=15.5, thresh=112, aa_lo=None)
+    md = build_font('md', candidates, size=22.0, thresh=120, aa_lo=80)
+    lg = build_font('lg', candidates, size=26.5, thresh=122, aa_lo=76)
 
     lines = [
         '/* Generated by generate_astra_font.py via macOS CoreText (3-scale SF Compact RLE). */',

@@ -62,7 +62,7 @@ __attribute__((weak)) void astra_cfg_mark_dirty(struct astra_state *s) { (void)s
 #define CAMERA_NATIVE_COUNT 17u
 #define LOOK_NATIVE_COUNT 5u
 #define LOCAL_SETTINGS_COUNT 10u
-#define SETTINGS_TOTAL_COUNT 41u
+#define SETTINGS_TOTAL_COUNT 42u
 #define MOD_BIND 0x80000000u
 #define MOD_LIMIT 64u
 #define SUB_LIMIT 16u
@@ -114,7 +114,7 @@ static const char settings_items[SETTINGS_TOTAL_COUNT][20] = {
     "Touch operation", "Rec media", "Finder / Monitor",
     "Stop meter", "USB screen",
     "Matte mask", "Anamorphic", "Clip alert",
-    "Safe guard", "Save profile", "Load profile"
+    "Safe guard", "Save profile", "Load profile", "Fn key"
 };
 
 static const char theme_names[ASTRA_THEME_COUNT][16] = {
@@ -672,22 +672,17 @@ int astra_pack_item(const struct astra_state *s, unsigned kind, unsigned index,
     return 1;
 }
 
-int astra_pack_open_menu(struct astra_state *s, unsigned tab, unsigned row)
+int astra_pack_open_mod(struct astra_state *s, unsigned mod_index, unsigned tab, unsigned keep_group)
 {
-    struct astra_item item;
-    if (!s || !s->mod_api || (tab != ASTRA_LOOK && tab != ASTRA_MODS)) return 0;
-    if (tab == ASTRA_MODS) {
-        if (!astra_registry_mod_item(s, row, &item)) return 0;
-    } else {
-        if (!astra_registry_item(s, tab, row, &item)) return 0;
-    }
-    if (item.backend != ASTRA_MLV2_MOD) return 0;
-    unsigned kind = picker_kind(item.label);
+    struct astra_mod_info info;
+    if (!s || !s->mod_api || !mod_info(s, mod_index, &info)) return 0;
+    unsigned kind = picker_kind(info.name);
     if (!kind) return 0;
 
-    s->mod_index = item.key >> 8;
-    s->group = 0u;
+    s->mod_index = mod_index;
+    if (!keep_group) s->group = 0u;
     s->mod_detail = 0u;
+    s->popup_parent = keep_group ? 1u : 0u;
     s->popup_tab = tab;
     s->popup_row = kind;
     unsigned n = astra_pack_count(s, kind);
@@ -708,6 +703,19 @@ int astra_pack_open_menu(struct astra_state *s, unsigned tab, unsigned row)
     return 1;
 }
 
+int astra_pack_open_menu(struct astra_state *s, unsigned tab, unsigned row)
+{
+    struct astra_item item;
+    if (!s || !s->mod_api || (tab != ASTRA_LOOK && tab != ASTRA_MODS)) return 0;
+    if (tab == ASTRA_MODS) {
+        if (!astra_registry_mod_item(s, row, &item)) return 0;
+    } else {
+        if (!astra_registry_item(s, tab, row, &item)) return 0;
+    }
+    if (item.backend != ASTRA_MLV2_MOD) return 0;
+    return astra_pack_open_mod(s, item.key >> 8, tab, 0u);
+}
+
 int astra_pack_select(struct astra_state *s, unsigned index)
 {
     if (!s || !s->mod_api || s->popup != ASTRA_POP_PACK) return 0;
@@ -723,7 +731,16 @@ int astra_pack_select(struct astra_state *s, unsigned index)
             else m->rl_want_pack = 0u;
         }
         (void)activate_mod(s, s->mod_index);
-        s->popup = ASTRA_POP_NONE;
+        if (s->popup_parent && s->group) {
+            s->popup = ASTRA_POP_GROUP;
+            s->popup_tab = ASTRA_MODS;
+            s->popup_parent = 0u;
+            s->popup_sel = s->group_sel;
+            s->popup_first = s->popup_sel >= ASTRA_POP_ROWS ? s->popup_sel - ASTRA_POP_ROWS + 1u : 0u;
+        } else {
+            s->popup = ASTRA_POP_NONE;
+            s->group = 0u;
+        }
         s->mod_detail = 0u;
         __atomic_store_n(&s->dirty, 1u, __ATOMIC_RELEASE);
         return 1;
@@ -824,6 +841,160 @@ int astra_registry_mod_item(const struct astra_state *s, unsigned row, struct as
     if (row>=visible_mods(s,MOD_LIMIT,&index)) return 0;
     visible_mods(s,row,&index);
     return populate_mod_card(s,index,out);
+}
+
+static const char mod_cat_names[4][16] = {
+    "Video & Codec", "Color & Look", "Focus & IBIS", "Photo & Tools"
+};
+
+static unsigned classify_mod_cat(const char *name)
+{
+    if (ci_contains(name, "false color")) return 0u;
+    if (ci_contains(name, "steady") || ci_contains(name, "wobble") ||
+        ci_contains(name, "gyro") || ci_contains(name, "eye") ||
+        ci_contains(name, "face") || ci_contains(name, "focus"))
+        return 2u;
+    if (ci_contains(name, "open") || ci_contains(name, "6k") ||
+        ci_contains(name, "sixk") || ci_contains(name, "xavc") ||
+        ci_contains(name, "422") || ci_contains(name, "bitrate") ||
+        ci_contains(name, "long") || ci_contains(name, "raw") ||
+        ci_contains(name, "motion") || ci_contains(name, "cine"))
+        return 0u;
+    if (ci_contains(name, "film") || ci_contains(name, "sim") ||
+        ci_contains(name, "recipe") || ci_contains(name, "arri") ||
+        ci_contains(name, "lut") || ci_contains(name, "color"))
+        return 1u;
+    return 3u;
+}
+
+unsigned astra_mod_cat_items(const struct astra_state *s, unsigned cat)
+{
+    if (!s || !s->mod_api || cat >= 4u) return 0u;
+    unsigned n = mod_total(s), matched = 0u;
+    for (unsigned i = 0u; i < n; ++i) {
+        struct astra_mod_info info;
+        if (mod_info(s, i, &info) && classify_mod_cat(info.name) == cat) ++matched;
+    }
+    return matched;
+}
+
+int astra_mod_cat_item(const struct astra_state *s, unsigned cat, unsigned row, struct astra_item *out)
+{
+    if (!s || !s->mod_api || !out || cat >= 4u) return 0;
+    unsigned n = mod_total(s), matched = 0u;
+    for (unsigned i = 0u; i < n; ++i) {
+        struct astra_mod_info info;
+        if (!mod_info(s, i, &info) || classify_mod_cat(info.name) != cat) continue;
+        if (matched == row) return populate_mod_card(s, i, out);
+        ++matched;
+    }
+    return 0;
+}
+
+unsigned astra_mod_cat_count(const struct astra_state *s)
+{
+    if (!s || !s->mod_api) return 0u;
+    unsigned cats = 0u;
+    for (unsigned c = 0u; c < 4u; ++c) {
+        if (astra_mod_cat_items(s, c) > 0u) ++cats;
+    }
+    return cats;
+}
+
+int astra_mod_cat_header(const struct astra_state *s, unsigned row, struct astra_item *out)
+{
+    if (!s || !s->mod_api || !out) return 0;
+    unsigned vis = 0u;
+    for (unsigned c = 0u; c < 4u; ++c) {
+        unsigned total_c = 0u, on_c = 0u, n = mod_total(s);
+        for (unsigned i = 0u; i < n; ++i) {
+            struct astra_mod_info info;
+            if (!mod_info(s, i, &info) || classify_mod_cat(info.name) != c) continue;
+            ++total_c;
+            if (info.flags & ASTRA_MOD_ENABLED) ++on_c;
+        }
+        if (!total_c) continue;
+        if (vis == row) {
+            out->label = mod_cat_names[c];
+            out->backend = ASTRA_LOCAL;
+            out->key = c;
+            if (on_c) {
+                fmt_u32(out->value, on_c);
+                unsigned l = 0u; while (out->value[l] && l < 27u) ++l;
+                out->value[l++] = ' '; out->value[l++] = 'o'; out->value[l++] = 'n'; out->value[l] = 0;
+            } else {
+                fmt_u32(out->value, total_c);
+            }
+            return 1;
+        }
+        ++vis;
+    }
+    return 0;
+}
+
+int astra_mod_sub_count(const struct astra_state *s, unsigned mod_index)
+{
+    struct astra_mod_info info;
+    if (!mod_info(s, mod_index, &info)) return -1;
+    return (int)info.sub_count + ((info.flags & ASTRA_MOD_ACTION) ? 1 : 0);
+}
+
+int astra_mod_sub_binary(const struct astra_state *s, unsigned mod_index, unsigned sub)
+{
+    if (!s || !s->mod_api) return 0;
+    struct astra_sub_info info;
+    if (!s->mod_api->sub_info(mod_index, sub, &info)) return 0;
+    return info.count == 2u;
+}
+
+int astra_is_direct_toggle(const struct astra_state *s, unsigned tab, unsigned row)
+{
+    (void)s;
+    if (tab == ASTRA_SETTINGS) {
+        return row == 6u || row == 7u || row == 28u || row == 30u ||
+               row == 33u || row == 34u || row == 38u || row == 41u;
+    }
+    if (tab == ASTRA_VIDEO) {
+        return row == 3u || row == 4u || row == 7u || row == 8u;
+    }
+    if (tab == ASTRA_CAMERA) {
+        return row == 9u || row == 10u || row == 11u || row == 15u;
+    }
+    return 0;
+}
+
+int astra_direct_toggle(struct astra_state *s, unsigned tab, unsigned row)
+{
+    if (!s || !astra_is_direct_toggle(s, tab, row)) return 0;
+    struct astra_item item;
+    if (!astra_registry_item(s, tab, row, &item)) return 0;
+    if (item.backend == ASTRA_SONY_PARAM) {
+        unsigned slot = item.key & 255u, sel = 0u;
+        unsigned n = astra_sony_options(s, slot, s->option_value, s->option_locked, &sel);
+        if (n != 2u || sel >= 2u) return 0;
+        unsigned other = sel ^ 1u;
+        if (s->option_locked[other]) return 0;
+        if (!astra_sony_select(s, slot, s->option_value[other])) return 0;
+        __atomic_store_n(&s->dirty, 1u, __ATOMIC_RELEASE);
+        return 1;
+    }
+    if (item.backend == ASTRA_LOCAL && tab == ASTRA_SETTINGS) {
+        switch (row) {
+        case 6u:  s->waveform ^= 1u; break;
+        case 7u:  s->red_frame ^= 1u; break;
+        case 28u: s->pet_enabled = s->pet_enabled ? 0u : 1u; s->pet_dirty = 1u;
+                  astra_pet_save(s, s->tick_ms, 1); break;
+        case 33u: s->ev_meter ^= 1u; break;
+        case 34u: s->opacity ^= (1u << 16); break;
+        case 38u: s->opacity ^= (1u << 17); break;
+        case 41u: s->opacity ^= (1u << 20); break;
+        default: return 0;
+        }
+        astra_cfg_mark_dirty(s);
+        __atomic_store_n(&s->dirty, 1u, __ATOMIC_RELEASE);
+        return 1;
+    }
+    return 0;
 }
 
 int astra_registry_item(const struct astra_state *s, unsigned tab, unsigned row, struct astra_item *out)
@@ -1004,6 +1175,7 @@ const char *astra_registry_value(const struct astra_state *s, const struct astra
     if (item->key == 38u && item->backend == ASTRA_LOCAL) return ASTRA_SAFE_GUARD_ON(s) ? "On" : "Off";
     if (item->key == 39u && item->backend == ASTRA_LOCAL) return profile_names[ASTRA_ACTIVE_PROFILE(s)];
     if (item->key == 40u && item->backend == ASTRA_LOCAL) return profile_names[ASTRA_ACTIVE_PROFILE(s)];
+    if (item->key == 41u && item->backend == ASTRA_LOCAL) return ASTRA_FN_ASTRA_ON(s) ? "Astra" : "Stock";
     if (item->key == 0x200u && item->backend == ASTRA_LOCAL) return sh_angle_names[ASTRA_SHUTTER_ANGLE(s)];
     if ((item->key & 0xff00u) == 0x300u && item->backend == ASTRA_LOCAL) return item->value[0] ? item->value : "Go";
     if (item->key == 0x10cu) return "Open";
@@ -1217,6 +1389,7 @@ unsigned astra_registry_options(struct astra_state *s, unsigned tab, unsigned ro
         case 37: n = 3u; cur = ASTRA_CLIP_ALERT(s); break;
         case 38: n = 2u; cur = ASTRA_SAFE_GUARD_ON(s) ? 1u : 0u; break;
         case 39: case 40: n = 4u; cur = ASTRA_ACTIVE_PROFILE(s); break;
+        case 41: n = 2u; cur = ASTRA_FN_ASTRA_ON(s); break;
         default: return 0u;
         }
     }
@@ -1255,6 +1428,7 @@ int astra_registry_option_label(const struct astra_state *s, unsigned tab, unsig
     case 5: if (v < 4u) name = center_names[v]; break;
     case 6: case 7: case 28: case 33: case 38: name = v ? "On" : "Off"; break;
     case 34: name = v ? "Stock" : "Astra"; break;
+    case 41: name = v ? "Astra" : "Stock"; break;
     case 35: if (v < 4u) name = matte_names[v]; break;
     case 36: if (v < 5u) name = ana_names[v]; break;
     case 37: if (v < 3u) name = clip_names[v]; break;
@@ -1331,6 +1505,7 @@ int astra_registry_select(struct astra_state *s, unsigned tab, unsigned row, uns
     case 38: s->opacity = (s->opacity & ~(1u << 17)) | (((v ? 0u : 1u) & 1u) << 17); break;
     case 39: return astra_cfg_save(s, v & 3u);
     case 40: return astra_cfg_load(s, v & 3u);
+    case 41: s->opacity = (s->opacity & ~(1u << 20)) | ((v & 1u) << 20); break;
     default: return 0;
     }
     astra_cfg_mark_dirty(s);

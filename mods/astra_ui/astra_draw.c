@@ -244,9 +244,9 @@ static int text_width(const char *str, int sz, int track, int upper)
     return w > track ? w - track : w;
 }
 
-/* Native 1:1 RLE text renderer where y is the visual cap-top coordinate. */
-static void text_draw(struct painter *p, int x, int y, int right, const char *str,
-                      int sz, int track, int upper, const struct astra_color *c)
+/* Native 1:1 RLE text renderer with 2-level alpha anti-aliasing (bit 31 = AA fringe). */
+static void text_draw_ex(struct painter *p, int x, int y, int right, const char *str,
+                         int sz, int track, int upper, const struct astra_color *c, int allow_aa)
 {
     if (!str || x >= right) return;
     int cap_off = sz == F_LG ? ASTRA_LG_CAP_OFF : (sz == F_MD ? ASTRA_MD_CAP_OFF : ASTRA_XS_CAP_OFF);
@@ -255,6 +255,7 @@ static void text_draw(struct painter *p, int x, int y, int right, const char *st
     const uint8_t  *advs  = sz == F_LG ? astra_lg_adv   : (sz == F_MD ? astra_md_adv   : astra_xs_adv);
     const uint16_t *offs  = sz == F_LG ? astra_lg_off   : (sz == F_MD ? astra_md_off   : astra_xs_off);
     const uint32_t *rects = sz == F_LG ? astra_lg_rects : (sz == F_MD ? astra_md_rects : astra_xs_rects);
+    struct astra_color aa_c = { c->r, c->g, c->b, (uint8_t)(((unsigned)c->a * 112u) >> 8) };
 
     while (*str) {
         char ch = *str++;
@@ -270,15 +271,18 @@ static void text_draw(struct painter *p, int x, int y, int right, const char *st
         unsigned code = (unsigned)(unsigned char)ch;
         if (code >= ASTRA_FONT_FIRST && code < ASTRA_FONT_FIRST + ASTRA_FONT_COUNT) {
             unsigned idx = code - ASTRA_FONT_FIRST;
+            int do_aa = allow_aa && (sz != F_XS) && (p->commands < 1500u);
             for (unsigned i = offs[idx]; i < offs[idx + 1u]; ++i) {
                 uint32_t r = rects[i];
+                int is_aa = (r & 0x80000000u) != 0u;
+                if (is_aa && !do_aa) continue;
                 int rx = (int)(r & 0xffu);
                 int ry = (int)((r >> 8) & 0xffu);
                 int rw = (int)((r >> 16) & 0xffu);
-                int rh = (int)((r >> 24) & 0xffu);
+                int rh = (int)((r >> 24) & 0x7fu);
                 if (x + rx < right) {
                     int cw = x + rx + rw > right ? right - (x + rx) : rw;
-                    box(p, x + rx, y0 + ry, cw, rh, c);
+                    box(p, x + rx, y0 + ry, cw, rh, is_aa ? &aa_c : c);
                 }
             }
             x += (int)advs[idx] + track;
@@ -288,21 +292,33 @@ static void text_draw(struct painter *p, int x, int y, int right, const char *st
     }
 }
 
+static void text_draw(struct painter *p, int x, int y, int right, const char *str,
+                      int sz, int track, int upper, const struct astra_color *c)
+{
+    text_draw_ex(p, x, y, right, str, sz, track, upper, c, 1);
+}
+
 static void text_center(struct painter *p, int left, int right, int y, const char *str,
                         int sz, int track, int upper, const struct astra_color *c)
 {
     int w = text_width(str, sz, track, upper);
     int avail = right - left;
     int x = w < avail ? left + ((avail - w) >> 1) : left;
-    text_draw(p, x, y, right, str, sz, track, upper, c);
+    text_draw_ex(p, x, y, right, str, sz, track, upper, c, 1);
+}
+
+static void text_right_ex(struct painter *p, int left, int right, int y, const char *str,
+                          int sz, int track, int upper, const struct astra_color *c, int allow_aa)
+{
+    int w = text_width(str, sz, track, upper);
+    int x = w < (right - left) ? right - w : left;
+    text_draw_ex(p, x, y, right, str, sz, track, upper, c, allow_aa);
 }
 
 static void text_right(struct painter *p, int left, int right, int y, const char *str,
                        int sz, int track, int upper, const struct astra_color *c)
 {
-    int w = text_width(str, sz, track, upper);
-    int x = w < (right - left) ? right - w : left;
-    text_draw(p, x, y, right, str, sz, track, upper, c);
+    text_right_ex(p, left, right, y, str, sz, track, upper, c, 1);
 }
 
 static void number(char *out, uint32_t v)

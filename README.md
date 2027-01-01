@@ -73,6 +73,10 @@ The UI automatically writes `ASTRA_CFG.DAT` as a saved profile directly to your 
 
 ## Key AstraUI & Companion Features
 
+- **Preserves Stock Custom Keys & Stock `Fn` Menu:** Unassigned `C1/C2/C3/AEL` keys and the `Fn` button pass straight through to Sony's native bindings by default (no rebinding required); AstraUI yields automatically whenever Sony's native `Fn`, Quick Navi, ISO/WB/Drive/Focus Area pages, or Auto Review open. Optional **Setup -> Keys -> Fn key** (`Stock / Astra`) enables the Astra Fn drawer.
+- **2-Level Anti-Aliased Typography:** Smooth alpha-blended anti-aliasing on `MD` (22 pt) and `LG` (26.5 pt) glyphs in AstraUI and live FilmSims3D/RecipeLab pickers, budgeted automatically so labels never truncate and every frame stays below the 1,900 `fillRect` hardware ceiling.
+- **Flat 1-Tap Controls & Grouped Photo / Mods Tabs:** Binary `On/Off` settings, 0-sub-option mods, and the `Power` row in Mod Detail toggle directly in one press without nested `[Off / On]` popups. **Photo** is organized into 5 categories (`Quality & File`, `Focus`, `Exposure & Drive`, `Shutter & IBIS`, `Noise Reduction`) and **Mods** is grouped into 4 categories (`Video & Codec`, `Color & Look`, `Focus & IBIS`, `Photo & Tools`), while video and look mods remain directly accessible on **Video** and **Look**.
+- **Touch-Scrollable Menus & Multi-Selector Joystick:** Vertical finger-drag smoothly scrolls menus, category lists, option lists, and pack submenus without accidental activation (while playback and auto-review pass all touch gestures straight to Sony). Full 8-way Multi-Selector joystick navigation + hardware hold-repeat + center push work across AstraUI menus and live FilmSims3D/RecipeLab pickers.
 - **Shutter Angle & Auto-Sync:** Choose `180°`, `90°`, `360°`, or `172.8°` in **Video -> Shutter angle** to display live shutter angle on the HUD and automatically step shutter speed when switching frame rates (`24p / 30p / 60p / 120p`), pausing during recording and yielding to manual dial overrides.
 - **Anamorphic, Dual Aspect Guides & Dimmed Matte Masks:** Configure `1.33x / 1.5x / 1.8x / 2.0x` desqueeze guides, simultaneous dual-deliverable frame guides (`16:9+9:16`, `2.39+4:5`, `2.39+9:16`), and letterbox/pillarbox matte opacity (`40% / 65% / 95% / Lines`) in **Setup -> Assist**.
 - **Histogram Clipping & Shadow-Crush Alert:** Highlight clipped top bins in red and crushed shadow bins in cyan right on the live 48-bin histogram—plus optional 3 px top/bottom live-view border alerts without distorting the panel LUT.
@@ -93,6 +97,10 @@ The UI automatically writes `ASTRA_CFG.DAT` as a saved profile directly to your 
 | Film Sims 3D Pack Submenu | Recipe Lab Pack Submenu |
 |---|---|
 | ![Film Sims Pack Submenu](docs/previews/preview_pack_filmsims.png) | ![Recipe Lab Pack Submenu](docs/previews/preview_pack_recipelab.png) |
+
+| Grouped Photo Tab | Grouped Mods Tab |
+|---|---|
+| ![Grouped Photo Tab](docs/previews/preview_photo_groups.png) | ![Grouped Mods Tab](docs/previews/preview_mods_groups.png) |
 
 | Menu | `Fn` Quick Drawer |
 |---|---|

@@ -11,6 +11,12 @@
 #define KEY_S1 0x15010020u
 #define KEY_PLAYBACK 0x150100f0u
 #define KEY_TOUCH 0x11013001u
+#define KEY_JOY_PUSH 0x15010460u
+#define KEY_JOY_LEFT 0x150104b0u
+#define KEY_JOY_RIGHT 0x150104c0u
+#define KEY_JOY_DOWN 0x150104d0u
+#define KEY_JOY_UP 0x150104e0u
+#define KEY_JOY_8WAY 0x150104f0u
 #define USB_STATE 0x15040010u
 #define MENU_HOLD_MS 3000u
 #define S ((struct astra_state *)(void *)__smod_bss)
@@ -106,10 +112,35 @@ static int custom_index(uint32_t id)
     }
 }
 
-static int navigation(uint32_t id)
+static uint32_t map_nav_id(uint32_t id)
 {
-    return id == 0x15010060u || id == 0x15010070u || id == 0x15010080u ||
-           id == 0x15010090u || id == 0x150100a0u;
+    switch (id) {
+    case 0x15010060u: case KEY_JOY_PUSH:  return 0x15010060u;
+    case 0x15010070u: case KEY_JOY_UP:    return 0x15010070u;
+    case 0x15010080u: case KEY_JOY_DOWN:  return 0x15010080u;
+    case 0x15010090u: case KEY_JOY_RIGHT: return 0x15010090u;
+    case 0x150100a0u: case KEY_JOY_LEFT:  return 0x150100a0u;
+    default: return 0u;
+    }
+}
+
+static uint32_t joy_8way_dir(uint32_t n, uint32_t o, uint32_t repeat)
+{
+    /* Verified FW 4.04 viewUnified2.so 0x293fbc & 0x9180d0:
+     * bit 0 = UP (0x150104e0), bit 1 = DOWN (0x150104d0),
+     * bit 2 = LEFT (0x150104b0), bit 3 = RIGHT (0x150104c0). */
+    uint32_t m = n & 0x1fu;
+    if (!m && (n & 0x1f00u)) m = (n >> 8) & 0x1fu;
+    uint32_t om = o & 0x1fu;
+    if (!om && (o & 0x1f00u)) om = (o >> 8) & 0x1fu;
+    if ((m & 3u) == 3u || (m & 0xcu) == 0xcu) return 0u;
+    uint32_t edge = m & ~om;
+    if (!edge && m && m == om && repeat) edge = m;
+    if (edge & 1u) return 0x15010070u;
+    if (edge & 2u) return 0x15010080u;
+    if (edge & 4u) return 0x150100a0u;
+    if (edge & 8u) return 0x15010090u;
+    return 0u;
 }
 
 static int modal(uint32_t id)
@@ -257,12 +288,44 @@ int astra_input(void *self, void *dispatcher, const uint32_t *event)
         }
         return 1;
     }
-    if ((release || (n == 0u && o != 0u) || (id == KEY_TOUCH && n == 0u)) && hold_take(s, id)) return 0;
-    if (hold_contains(s, id)) return 0;
-    if (id == KEY_FN && press) {
-        hold_add(s, id);
-        set_view(s, __atomic_load_n(&s->view, __ATOMIC_ACQUIRE) == ASTRA_FN ? ASTRA_LIVE : ASTRA_FN);
+    /* Touch MOVE and UP must reach the menu scroll engine while held. */
+    if (id == KEY_TOUCH && hold_contains(s, KEY_TOUCH)) {
+        if (n == 0u) {
+            hold_take(s, KEY_TOUCH);
+            enqueue(s, e, now);
+            astra_wake(s);
+            return 0;
+        }
+        if ((n & 0x80000001u) == 0x80000001u) {
+            enqueue(s, e, now);
+            astra_wake(s);
+            return 0;
+        }
         return 0;
+    }
+    if ((release || (n == 0u && o != 0u)) && hold_take(s, id)) return 0;
+    if (id != KEY_JOY_8WAY && hold_contains(s, id)) {
+        /* Allow hardware hold-repeat on D-pad/joystick directions while held. */
+        uint32_t nav = map_nav_id(id);
+        if (nav && nav != 0x15010060u && n == 1u && o == 1u && e[5] != 0u) {
+            uint32_t mapped[6] = { nav, e[1], 1u, 0u, e[4], e[5] };
+            enqueue(s, mapped, now);
+            astra_wake(s);
+        }
+        return 0;
+    }
+    if (id == KEY_FN) {
+        if (ASTRA_FN_ASTRA_ON(s)) {
+            if (press) {
+                hold_add(s, id);
+                set_view(s, __atomic_load_n(&s->view, __ATOMIC_ACQUIRE) == ASTRA_FN ? ASTRA_LIVE : ASTRA_FN);
+                return 0;
+            }
+            return 0;
+        }
+        /* Default: pass Fn straight through to Sony's native Fn menu! */
+        if (__atomic_load_n(&s->view, __ATOMIC_ACQUIRE) != ASTRA_LIVE) set_view(s, ASTRA_LIVE);
+        return 1;
     }
     int custom = custom_index(id);
     uint32_t view = __atomic_load_n(&s->view, __ATOMIC_ACQUIRE);
@@ -274,9 +337,20 @@ int astra_input(void *self, void *dispatcher, const uint32_t *event)
         return 0;
     }
     if (view == ASTRA_LIVE || !modal(id)) return 1;
+    if (id == KEY_JOY_8WAY) {
+        uint32_t dir = joy_8way_dir(n, o, e[5]);
+        if (dir) {
+            uint32_t mapped[6] = { dir, 0u, 1u, 0u, 0u, e[5] };
+            enqueue(s, mapped, now);
+            astra_wake(s);
+        }
+        return 0;
+    }
     if (press || (id == KEY_TOUCH && n == 1u)) hold_add(s, id);
-    if ((navigation(id) && press) || (id == KEY_TOUCH && n == 1u)) {
-        enqueue(s, e, now);
+    uint32_t nav = map_nav_id(id);
+    if ((nav && press) || (id == KEY_TOUCH && n == 1u)) {
+        uint32_t mapped[6] = { nav ? nav : id, e[1], e[2], e[3], e[4], e[5] };
+        enqueue(s, mapped, now);
         astra_wake(s);
     }
     return 0;
@@ -307,14 +381,14 @@ static void navigate(struct astra_state *s, uint32_t id, int step)
     }
 }
 
-static void touch(struct astra_state *s, uint32_t xy)
+static void touch(struct astra_state *s, uint32_t xy, unsigned phase)
 {
     unsigned x = xy >> 16, y = xy & 0xffffu;
     if (x >= 640u || y >= 480u) return;
     uint32_t view = __atomic_load_n(&s->view, __ATOMIC_ACQUIRE);
     if (view == ASTRA_MENU) {
-        astra_menu_touch(s,x,y);
-    } else if (view == ASTRA_FN && y >= ASTRA_FN_Y) {
+        astra_menu_touch_event(s, x, y, phase);
+    } else if (view == ASTRA_FN && phase == 0u && y >= ASTRA_FN_Y) {
         unsigned col = div_small(x, ASTRA_FN_W, 0);
         unsigned row = div_small(y - ASTRA_FN_Y, ASTRA_FN_H, 0);
         if (col < 4u && row < 2u) {
@@ -344,8 +418,12 @@ void astra_input_drain(struct astra_state *s)
             if (custom >= 0 && is_press(e.new_state, e.old_state))
                 astra_registry_activate_binding(s, __atomic_load_n(&s->custom_buttons[custom], __ATOMIC_ACQUIRE));
         } else if (!__atomic_load_n(&s->usb, __ATOMIC_ACQUIRE) && view != ASTRA_LIVE) {
-            if (e.id == KEY_TOUCH) touch(s, e.value);
-            else navigate(s, e.id, (int32_t)e.new_state > 0 ? 1 : -1);
+            if (e.id == KEY_TOUCH) {
+                unsigned phase = (e.new_state == 1u) ? 0u : ((e.new_state == 0u) ? 2u : 1u);
+                touch(s, e.value, phase);
+            } else {
+                navigate(s, e.id, (int32_t)e.new_state > 0 ? 1 : -1);
+            }
             __atomic_store_n(&s->dirty, 1u, __ATOMIC_RELEASE);
         }
     }

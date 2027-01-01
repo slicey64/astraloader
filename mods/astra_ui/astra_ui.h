@@ -114,6 +114,7 @@ struct astra_state {
 #define ASTRA_SAFE_GUARD_OFF(s) (((s)->opacity >> 17) & 1u)
 #define ASTRA_SAFE_GUARD_ON(s)  (!ASTRA_SAFE_GUARD_OFF(s))
 #define ASTRA_ACTIVE_PROFILE(s) (((s)->opacity >> 18) & 3u)
+#define ASTRA_FN_ASTRA_ON(s)    (((s)->opacity >> 20) & 1u) /* 0=Stock Sony Fn (default), 1=Astra Fn drawer */
 #define ASTRA_PET_SPECIES(s)    ((s)->pet_style & 3u)
 #define ASTRA_PET_COLOR(s)      ((((s)->pet_style >> 4) & 7u) < 5u ? (((s)->pet_style >> 4) & 7u) : 0u)
 #define ASTRA_PET_HAT(s)        ((((s)->pet_style >> 8) & 7u) < 7u ? (((s)->pet_style >> 8) & 7u) : 0u)
@@ -193,6 +194,16 @@ unsigned astra_popup_items(const struct astra_state *s);
 int astra_popup_item(const struct astra_state *s, unsigned index, struct astra_item *out);
 void astra_menu_navigate(struct astra_state *s, uint32_t id, int step);
 void astra_menu_touch(struct astra_state *s, unsigned x, unsigned y);
+void astra_menu_touch_event(struct astra_state *s, unsigned x, unsigned y, unsigned phase);
+unsigned astra_mod_cat_count(const struct astra_state *s);
+int astra_mod_cat_header(const struct astra_state *s, unsigned row, struct astra_item *out);
+unsigned astra_mod_cat_items(const struct astra_state *s, unsigned cat);
+int astra_mod_cat_item(const struct astra_state *s, unsigned cat, unsigned row, struct astra_item *out);
+int astra_is_direct_toggle(const struct astra_state *s, unsigned tab, unsigned row);
+int astra_direct_toggle(struct astra_state *s, unsigned tab, unsigned row);
+int astra_mod_sub_count(const struct astra_state *s, unsigned mod_index);
+int astra_mod_sub_binary(const struct astra_state *s, unsigned mod_index, unsigned sub);
+int astra_pack_open_mod(struct astra_state *s, unsigned mod_index, unsigned tab, unsigned keep_group);
 void astra_menu_back(struct astra_state *s);
 void astra_menu_exit(struct astra_state *s);
 void astra_open_stock_menu(struct astra_state *s);

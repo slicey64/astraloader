@@ -46,31 +46,64 @@ static const struct astra_color c_inv_light_ink = {255, 255, 255, 255};
 static const struct astra_color c_scrim_dk      = {  0,   0,   0, 145};
 static const struct astra_color c_scrim_lt      = {235, 240, 247, 168};
 
-/* Budgeted text renderer: returns rects spent so each row can keep every real
- * label/value untruncated while keeping 31x'W' stress tests below 1900 rects. */
-static unsigned menu_text(struct painter *p, int x, int y, int right, const char *text,
-                          int font, unsigned budget, int align_right, const struct astra_color *ink)
+static void text_rect_cost(const char *text, int font, unsigned *core_out, unsigned *aa_out)
+{
+    unsigned core = 0u, aa = 0u;
+    if (text && text[0]) {
+        const uint16_t *off = font == F_MD ? astra_md_off : astra_xs_off;
+        const uint32_t *rects = font == F_MD ? astra_md_rects : astra_xs_rects;
+        for (unsigned n = 0u; text[n] && n < 31u; ++n) {
+            unsigned ch = (unsigned)(unsigned char)text[n];
+            if (ch >= ASTRA_FONT_FIRST && ch < ASTRA_FONT_FIRST + ASTRA_FONT_COUNT) {
+                unsigned k = ch - ASTRA_FONT_FIRST;
+                for (unsigned j = off[k]; j < off[k + 1u]; ++j) {
+                    if (rects[j] & 0x80000000u) ++aa;
+                    else ++core;
+                }
+            }
+        }
+    }
+    if (core_out) *core_out = core;
+    if (aa_out) *aa_out = aa;
+}
+
+/* Budgeted text renderer: never sacrifices a core character for AA fringe rects. */
+static unsigned menu_text_ex(struct painter *p, int x, int y, int right, const char *text,
+                             int font, unsigned budget, int align_right,
+                             const struct astra_color *ink, int allow_aa)
 {
     if (!text || !text[0]) return 0u;
     const uint16_t *off = font == F_MD ? astra_md_off : astra_xs_off;
+    const uint32_t *rects = font == F_MD ? astra_md_rects : astra_xs_rects;
     char short_text[34];
-    unsigned n = 0u, used = 0u;
+    unsigned n = 0u, core_used = 0u, aa_used = 0u;
     while (text[n] && n < 31u) {
-        unsigned ch = (unsigned)(unsigned char)text[n], cost = 0u;
+        unsigned ch = (unsigned)(unsigned char)text[n], c_cost = 0u, a_cost = 0u;
         if (ch >= ASTRA_FONT_FIRST && ch < ASTRA_FONT_FIRST + ASTRA_FONT_COUNT) {
             unsigned k = ch - ASTRA_FONT_FIRST;
-            cost = off[k + 1u] - off[k];
+            for (unsigned j = off[k]; j < off[k + 1u]; ++j) {
+                if (rects[j] & 0x80000000u) ++a_cost;
+                else ++c_cost;
+            }
         }
-        if (used + cost > budget) break;
-        used += cost;
+        if (core_used + c_cost > budget) break;
+        core_used += c_cost;
+        aa_used += a_cost;
         short_text[n] = text[n];
         ++n;
     }
     if (text[n] && n >= 2u) { short_text[n - 2u] = '.'; short_text[n - 1u] = '.'; }
     short_text[n] = 0;
-    if (align_right) text_right(p, x, right, y, short_text, font, 0, 0, ink);
-    else text_draw(p, x, y, right, short_text, font, 0, 0, ink);
-    return used;
+    int use_aa = allow_aa && (font != F_XS) && (core_used + aa_used <= budget);
+    if (align_right) text_right_ex(p, x, right, y, short_text, font, 0, 0, ink, use_aa);
+    else text_draw_ex(p, x, y, right, short_text, font, 0, 0, ink, use_aa);
+    return core_used + (use_aa ? aa_used : 0u);
+}
+
+static unsigned menu_text(struct painter *p, int x, int y, int right, const char *text,
+                          int font, unsigned budget, int align_right, const struct astra_color *ink)
+{
+    return menu_text_ex(p, x, y, right, text, font, budget, align_right, ink, 1);
 }
 
 /* Strip "--" placeholders completely per design spec. */
@@ -82,7 +115,8 @@ static const char *clean_val(const char *v)
 
 static const char *menu_value(const struct astra_state *s, const struct astra_item *item, int group)
 {
-    if ((group && s->tab == ASTRA_SETTINGS) || item->backend == ASTRA_UNAVAILABLE)
+    if ((group && (s->tab == ASTRA_SETTINGS || s->tab == ASTRA_CAMERA || s->tab == ASTRA_MODS)) ||
+        item->backend == ASTRA_UNAVAILABLE)
         return clean_val(item->value);
     return clean_val(astra_registry_value(s, item));
 }
@@ -114,14 +148,16 @@ static void draw_exposure_bar(struct painter *p, const struct astra_state *s,
     if (live_fps) number(fps, live_fps);
 
     if (video) {
+        /* Keep top bar crisp core in Menu so 100% of menu rows fit untruncated with smooth AA. */
+        int bar_aa = 0;
         text_draw(p, 16,  10, 64,  "FPS",     F_XS, 1, 1, &t->text_muted);
-        if (fps[0]) text_draw(p, 16, 26, 64, fps, F_LG, 0, 0, &t->text_primary);
+        if (fps[0]) text_draw_ex(p, 16, 26, 64, fps, F_LG, 0, 0, &t->text_primary, bar_aa);
 
         text_draw(p, 72,  10, 164, "SHUTTER", F_XS, 1, 1, &t->text_muted);
-        if (shutter[0]) text_draw(p, 72, 26, 164, shutter, F_LG, 0, 0, &t->text_primary);
+        if (shutter[0]) text_draw_ex(p, 72, 26, 164, shutter, F_LG, 0, 0, &t->text_primary, bar_aa);
 
         text_draw(p, 172, 10, 244, "IRIS",    F_XS, 1, 1, &t->text_muted);
-        if (aperture[0]) text_draw(p, 172, 26, 244, aperture, F_LG, 0, 0, &t->text_primary);
+        if (aperture[0]) text_draw_ex(p, 172, 26, 244, aperture, F_LG, 0, 0, &t->text_primary, bar_aa);
 
         if (s->valid & ASTRA_VALID_REC_TIME) clock_text(rec, s->rec_seconds);
         else {
@@ -129,35 +165,38 @@ static void draw_exposure_bar(struct painter *p, const struct astra_state *s,
             rec[4] = '0'; rec[5] = ':'; rec[6] = '0'; rec[7] = '0'; rec[8] = 0;
         }
         text_center(p, 250, 390, 10, recording ? "REC" : "TC", F_XS, 1, 1, recording ? &c_red : &t->text_muted);
-        text_center(p, 250, 390, 26, rec, F_LG, 0, 0, recording ? &c_red : &t->text_primary);
+        text_draw_ex(p, 250 + (140 - text_width(rec, F_LG, 0, 0)) / 2, 26, 390, rec, F_LG, 0, 0,
+                     recording ? &c_red : &t->text_primary, bar_aa && p->commands < 520u);
 
         text_draw(p, 398, 10, 480, "ISO", F_XS, 1, 1, &t->text_muted);
-        if (iso[0]) text_draw(p, 398, 26, 480, iso, F_LG, 0, 0, &t->text_primary);
+        if (iso[0]) text_draw_ex(p, 398, 26, 480, iso, F_LG, 0, 0, &t->text_primary, bar_aa && p->commands < 520u);
 
         struct astra_item pp_it;
         const char *pp_s = astra_registry_item(s, ASTRA_LOOK, 0u, &pp_it)
                            ? clean_val(astra_registry_value(s, &pp_it)) : "";
         if (pp_s[0]) {
             text_draw(p, 488, 10, 554, "LOOK", F_XS, 1, 1, &t->text_muted);
-            text_draw(p, 488, 26, 554, pp_s, F_LG, 0, 0, &t->text_primary);
+            text_draw_ex(p, 488, 26, 554, pp_s, F_LG, 0, 0, &t->text_primary, bar_aa && p->commands < 520u);
         }
 
         if (battery[0]) draw_battery_stacked(p, 624, 11, s, battery, &t->text_primary, &t->text_muted);
     } else {
+        /* Keep top bar crisp core in Menu so 100% of menu rows fit untruncated with smooth AA. */
+        int bar_aa = 0;
         text_draw(p, 16, 10, 134, "SHUTTER", F_XS, 1, 1, &t->text_muted);
-        if (shutter[0]) text_draw(p, 16, 26, 134, shutter, F_LG, 0, 0, &t->text_primary);
+        if (shutter[0]) text_draw_ex(p, 16, 26, 134, shutter, F_LG, 0, 0, &t->text_primary, bar_aa);
 
         text_draw(p, 146, 10, 246, "IRIS", F_XS, 1, 1, &t->text_muted);
-        if (aperture[0]) text_draw(p, 146, 26, 246, aperture, F_LG, 0, 0, &t->text_primary);
+        if (aperture[0]) text_draw_ex(p, 146, 26, 246, aperture, F_LG, 0, 0, &t->text_primary, bar_aa);
 
         text_draw(p, 258, 10, 368, "ISO", F_XS, 1, 1, &t->text_muted);
-        if (iso[0]) text_draw(p, 258, 26, 368, iso, F_LG, 0, 0, &t->text_primary);
+        if (iso[0]) text_draw_ex(p, 258, 26, 368, iso, F_LG, 0, 0, &t->text_primary, bar_aa && p->commands < 520u);
 
         char film[32];
         if (active_film_sim_text(s, film)) {
             int fsz = text_width(film, F_MD, 0, 0) > 164 ? F_XS : F_MD;
             text_draw(p, 380, 10, 548, "FILM", F_XS, 1, 1, &t->text_muted);
-            text_draw(p, 380, fsz == F_XS ? 31 : 29, 548, film, fsz, 0, 0, &t->text_primary);
+            text_draw_ex(p, 380, fsz == F_XS ? 31 : 29, 548, film, fsz, 0, 0, &t->text_primary, bar_aa && p->commands < 520u);
         }
 
         if (battery[0]) draw_battery_stacked(p, 624, 11, s, battery, &t->text_primary, &t->text_muted);
@@ -209,7 +248,7 @@ static void draw_sidebar(struct painter *p, const struct astra_state *s,
         else if (selected) ink = &t->text_primary;
         else if (s->popup) ink = &t->text_muted;
         else ink = &t->text_secondary;
-        text_draw(p, 16, y + 21, 128, tab_titles[i], F_MD, 0, 0, ink);
+        text_draw_ex(p, 16, y + 21, 128, tab_titles[i], F_MD, 0, 0, ink, (!s->popup) && selected);
     }
     /* Card-almost-full cameo in the open sidebar gap (y=304..416), strictly OFF Live View. */
     if ((astra_pet_live_flags(s) & ASTRA_PET_STUFFED) && !s->popup) {
@@ -339,9 +378,9 @@ static void draw_pet_pane(struct painter *p, const struct astra_state *s,
     hero_colors(s, t, &hero_bg, &hero_ink);
 
     /* Top 60px context row (y = 60..119) */
-    text_draw(p, 153, 81, 440, "Tamagotchi", F_MD, 0, 0, &t->text_muted);
-    text_right(p, 480, 624, 81, s->pet_enabled ? "Active" : "Off", F_MD, 0, 0,
-               s->pet_enabled ? &t->text_primary : &t->text_muted);
+    text_draw_ex(p, 153, 81, 440, "Tamagotchi", F_MD, 0, 0, &t->text_muted, p->commands < 1200u);
+    text_right_ex(p, 480, 624, 81, s->pet_enabled ? "Active" : "Off", F_MD, 0, 0,
+                  s->pet_enabled ? &t->text_primary : &t->text_muted, p->commands < 1200u);
     box(p, 137, 119, 503, 1, &t->divider);
 
     /* Clean vertical split at x = 368 */
@@ -398,13 +437,13 @@ static void draw_pet_pane(struct painter *p, const struct astra_state *s,
                                       : (focused ? hero_ink : &t->text_primary);
         const struct astra_color *vink = locked ? &t->text_muted
                                        : (focused ? hero_ink : &t->text_secondary);
-        text_draw(p, 385, y + 21, 515, pet_action_names[i], F_MD, 0, 0, ink);
+        text_draw_ex(p, 385, y + 21, 515, pet_action_names[i], F_MD, 0, 0, ink, p->commands < 1350u);
         const char *val = i == 0u ? "+10"
                         : i == 1u ? "+10"
                         : i == 2u ? pet_species_names[ASTRA_PET_SPECIES(s)]
                         : i == 3u ? pet_color_names[ASTRA_PET_COLOR(s)]
                         : pet_hat_names[ASTRA_PET_HAT(s)];
-        text_right(p, 516, 624, y + 21, val, F_MD, 0, 0, vink);
+        text_right_ex(p, 516, 624, y + 24, val, F_XS, 0, 0, vink, 0);
         if (!focused) box(p, 369, y + 59, 271, 1, &t->divider);
     }
 }
@@ -448,8 +487,8 @@ static void draw_about_pane(struct painter *p, const struct astra_state *s,
                         : i == 2u ? (s->mod_api ? mods_s : "Offline")
                         : i == 3u ? perf_s
                         : "Hold MENU 3s";
-        text_draw(p, 153, y + 21, 340, labels[i], F_MD, 0, 0, &t->text_muted);
-        text_right(p, 350, 624, y + 21, val, F_MD, 0, 0, &t->text_primary);
+        text_draw_ex(p, 153, y + 24, 340, labels[i], F_XS, 0, 0, &t->text_muted, 0);
+        text_right_ex(p, 350, 624, y + 21, val, F_MD, 0, 0, &t->text_primary, p->commands < 1350u);
         box(p, 137, y + 59, 503, 1, &t->divider);
     }
     text_draw(p, 153, 441, 624, "Menu to return", F_XS, 0, 0, &t->text_muted);
@@ -483,6 +522,20 @@ static void draw_pack_pane(struct painter *p, const struct astra_state *s,
 
     unsigned vis_count = total > first ? total - first : 0u;
     if (vis_count > ASTRA_PACK_ROWS) vis_count = ASTRA_PACK_ROWS;
+    unsigned total_core = 0u;
+    for (unsigned i = 0u; i < vis_count; ++i) {
+        char nm[24], ds[44], bg[16];
+        if (!astra_pack_item(s, kind, first + i, nm, ds, bg, 0, 0)) continue;
+        unsigned c1 = 0u, c2 = 0u, c3 = 0u;
+        text_rect_cost(bg, F_XS, &c1, 0);
+        text_rect_cost(nm, F_MD, &c2, 0);
+        text_rect_cost(ds, F_XS, &c3, 0);
+        total_core += c1 + c2 + c3 + 1u;
+    }
+    unsigned aa_pool = (1868u > p->commands + total_core + 20u)
+                     ? (1868u - p->commands - total_core - 20u) : 0u;
+    int fit_all = (p->commands + total_core + 20u <= 1868u);
+
     for (unsigned i = 0u; i < vis_count; ++i) {
         unsigned index = first + i;
         int y = (int)ASTRA_POP_Y + (int)i * (int)ASTRA_PACK_H;
@@ -498,26 +551,32 @@ static void draw_pack_pane(struct painter *p, const struct astra_state *s,
                                        : (focused ? hero_ink
                                        : (is_active ? &t->text_primary : &t->text_secondary));
 
+        unsigned nc = 0u, na = 0u, dc = 0u, bc = 0u;
+        text_rect_cost(badge, F_XS, &bc, 0);
+        text_rect_cost(name, F_MD, &nc, &na);
+        text_rect_cost(desc, F_XS, &dc, 0);
+        int name_aa = (na <= aa_pool);
+        if (name_aa) aa_pool -= na;
+
         unsigned rem = vis_count - i;
         unsigned reserve = rem + 14u;
         unsigned avail = p->commands + reserve < 1868u ? 1868u - reserve - p->commands : 0u;
-        unsigned row_cap = udiv(avail, rem) + (rem > 1u ? 24u : 0u);
-        unsigned min_rest = (rem - 1u) * 200u;
-        if (avail > min_rest && row_cap > avail - min_rest) row_cap = avail - min_rest;
-        else if (avail <= min_rest) row_cap = udiv(avail, rem);
-        if (row_cap > 320u) row_cap = 320u;
+        unsigned want = bc + nc + (name_aa ? na : 0u) + dc;
+        unsigned row_cap = (fit_all && want <= avail) ? want : udiv(avail, rem);
+        if (row_cap > avail) row_cap = avail;
 
         unsigned bspent = badge[0]
-                        ? menu_text(p, 510, y + 23, 624, badge, F_XS, row_cap > 64u ? 64u : row_cap, 1, bink)
+                        ? menu_text_ex(p, 510, y + 23, 624, badge, F_XS, row_cap > 64u ? 64u : row_cap, 1, bink, 0)
                         : 0u;
         unsigned rem_row = row_cap > bspent ? row_cap - bspent : 0u;
-        unsigned nbud = rem_row > 165u ? 165u : rem_row;
+        unsigned nbud = nc + (name_aa ? na : 0u);
+        if (nbud > rem_row) { nbud = rem_row; name_aa = 0; }
         unsigned nspent = name[0]
-                        ? menu_text(p, 153, y + 20, 504, name, F_MD, nbud, 0, ink)
+                        ? menu_text_ex(p, 153, y + 20, 504, name, F_MD, nbud, 0, ink, name_aa)
                         : 0u;
         unsigned dbud = rem_row > nspent ? rem_row - nspent : 0u;
         if (desc[0] && dbud >= 16u) {
-            menu_text(p, 153, y + 52, 616, desc, F_XS, dbud, 0, dink);
+            menu_text_ex(p, 153, y + 52, 616, desc, F_XS, dbud, 0, dink, 0);
         }
         if (!focused && i + 1u < ASTRA_PACK_ROWS) {
             box(p, 137, y + (int)ASTRA_PACK_H - 1, 503, 1, &t->divider);
@@ -555,9 +614,20 @@ static void draw_popup_pane(struct painter *p, const struct astra_state *s,
 
     /* Top 60px context row (y = 60..119): parent setting name + quiet Back cue */
     const char *title = "Options";
+    char title_buf[32];
     struct astra_item item;
     if (s->popup == ASTRA_POP_GROUP) {
-        if (astra_menu_item(s, s->row, &item)) title = item.label;
+        if (s->mod_detail && s->mod_api) {
+            struct astra_mod_info mi;
+            if (s->mod_api->info(s->mod_index, &mi) && mi.name[0]) {
+                unsigned k = 0u;
+                while (k < 31u && mi.name[k]) { title_buf[k] = mi.name[k]; ++k; }
+                title_buf[k] = 0;
+                title = title_buf;
+            }
+        } else if (astra_menu_item(s, s->row, &item)) {
+            title = item.label;
+        }
     } else if (astra_registry_item(s, s->popup_tab, s->popup_row, &item)) {
         title = item.label;
     }
@@ -578,6 +648,23 @@ static void draw_popup_pane(struct painter *p, const struct astra_state *s,
 
     unsigned vis_count = total > first ? total - first : 0u;
     if (vis_count > ASTRA_POP_ROWS) vis_count = ASTRA_POP_ROWS;
+    unsigned total_core = 0u;
+    for (unsigned i = 0u; i < vis_count; ++i) {
+        if (!astra_popup_item(s, first + i, &item)) continue;
+        const char *val = (s->popup == ASTRA_POP_OPTIONS)
+                        ? ((first + i == s->popup_current) ? "Active" : "")
+                        : (item.backend == ASTRA_UNAVAILABLE ? "" : clean_val(astra_registry_value(s, &item)));
+        int lck = (s->popup == ASTRA_POP_OPTIONS) ? s->option_locked[first + i]
+                : (item.backend == ASTRA_UNAVAILABLE || (item.backend == ASTRA_SONY_PARAM && (item.key & 0x1000u)));
+        unsigned lc = 0u, vc = 0u;
+        text_rect_cost(item.label, F_MD, &lc, 0);
+        if (!lck && val && val[0]) text_rect_cost(val, F_MD, &vc, 0);
+        total_core += lc + vc + 1u;
+    }
+    unsigned aa_pool = (1870u > p->commands + total_core + 16u)
+                     ? (1870u - p->commands - total_core - 16u) : 0u;
+    int fit_all = (p->commands + total_core + 16u <= 1870u);
+
     for (unsigned i = 0; i < vis_count; ++i) {
         unsigned index = first + i;
         int y = (int)ASTRA_POP_Y + (int)i * (int)ASTRA_POP_H;
@@ -603,20 +690,32 @@ static void draw_popup_pane(struct painter *p, const struct astra_state *s,
                                        : (focused ? hero_ink
                                        : (is_on ? &t->text_primary
                                        : (is_off ? &t->text_muted : &t->text_secondary)));
+        unsigned lc = 0u, la = 0u, vc = 0u, va = 0u;
+        text_rect_cost(label, F_MD, &lc, &la);
+        if (!locked && value && value[0]) text_rect_cost(value, F_MD, &vc, &va);
+        int do_laa = (la <= aa_pool);
+        if (do_laa) aa_pool -= la;
+        int do_vaa = (va <= aa_pool);
+        if (do_vaa) aa_pool -= va;
+
         unsigned rem = vis_count - i;
         unsigned reserve = rem + 12u;
         unsigned avail = p->commands + reserve < 1872u ? 1872u - reserve - p->commands : 0u;
-        unsigned row_cap = udiv(avail, rem) + (rem > 1u ? 64u : 0u);
-        unsigned min_rest = (rem - 1u) * 70u;
-        if (avail > min_rest && row_cap > avail - min_rest) row_cap = avail - min_rest;
-        else if (avail <= min_rest) row_cap = udiv(avail, rem);
-        unsigned vspent = (!locked && value && value[0])
-                        ? menu_text(p, 444, y + 21, 624, value, F_MD, row_cap > 144u ? 144u : row_cap, 1, vink)
-                        : 0u;
+        unsigned vbud, lbud;
+        if (fit_all) {
+            vbud = vc + (do_vaa ? va : 0u);
+            lbud = lc + (do_laa ? la : 0u);
+        } else {
+            unsigned row_cap = udiv(avail, rem);
+            vbud = row_cap > 110u ? 110u : row_cap;
+            lbud = row_cap > vbud ? row_cap - vbud : 0u;
+            do_laa = 0; do_vaa = 0;
+        }
+        if (!locked && value && value[0]) {
+            menu_text_ex(p, 444, y + 21, 624, value, F_MD, vbud, 1, vink, do_vaa);
+        }
         if (label) {
-            unsigned lbud = row_cap > vspent ? row_cap - vspent : 0u;
-            if (lbud > 200u) lbud = 200u;
-            menu_text(p, 153, y + 21, 440, label, F_MD, lbud, 0, ink);
+            menu_text_ex(p, 153, y + 21, 440, label, F_MD, lbud, 0, ink, do_laa);
         }
         if (!focused && i + 1u < ASTRA_POP_ROWS) {
             box(p, 137, y + 59, 503, 1, &t->divider);
@@ -672,6 +771,20 @@ static void menu(struct painter *p, const struct astra_state *s, const struct as
 
     unsigned vis_count = total > first ? total - first : 0u;
     if (vis_count > ASTRA_MENU_ROWS) vis_count = ASTRA_MENU_ROWS;
+    unsigned total_core = 0u;
+    for (unsigned i = 0u; i < vis_count; ++i) {
+        struct astra_item it;
+        if (!astra_menu_item(s, first + i, &it)) continue;
+        const char *val = menu_value(s, &it, 1);
+        unsigned lc = 0u, vc = 0u;
+        text_rect_cost(it.label, F_MD, &lc, 0);
+        if (val[0]) text_rect_cost(val, F_MD, &vc, 0);
+        total_core += lc + vc + 1u;
+    }
+    unsigned aa_pool = (1868u > p->commands + total_core + 20u)
+                     ? (1868u - p->commands - total_core - 20u) : 0u;
+    int fit_all = (p->commands + total_core + 20u <= 1868u);
+
     for (unsigned i = 0; i < vis_count; ++i) {
         unsigned row = first + i;
         struct astra_item item;
@@ -690,19 +803,31 @@ static void menu(struct painter *p, const struct astra_state *s, const struct as
                                        : (is_on ? &t->text_primary
                                        : (is_off ? &t->text_muted : &t->text_secondary)));
 
+        unsigned lc = 0u, la = 0u, vc = 0u, va = 0u;
+        text_rect_cost(item.label, F_MD, &lc, &la);
+        if (value[0]) text_rect_cost(value, F_MD, &vc, &va);
+        int do_laa = (la <= aa_pool);
+        if (do_laa) aa_pool -= la;
+        int do_vaa = (va <= aa_pool);
+        if (do_vaa) aa_pool -= va;
+
         unsigned rem = vis_count - i;
         unsigned reserve = rem + 12u;
         unsigned avail = p->commands + reserve < 1872u ? 1872u - reserve - p->commands : 0u;
-        unsigned row_cap = udiv(avail, rem) + (rem > 1u ? 64u : 0u);
-        unsigned min_rest = (rem - 1u) * 70u;
-        if (avail > min_rest && row_cap > avail - min_rest) row_cap = avail - min_rest;
-        else if (avail <= min_rest) row_cap = udiv(avail, rem);
-        unsigned vspent = value[0]
-                        ? menu_text(p, 444, y + 21, 624, value, F_MD, row_cap > 144u ? 144u : row_cap, 1, vink)
-                        : 0u;
-        unsigned lbud = row_cap > vspent ? row_cap - vspent : 0u;
-        if (lbud > 200u) lbud = 200u;
-        menu_text(p, 153, y + 21, 440, item.label, F_MD, lbud, 0, ink);
+        unsigned vbud, lbud;
+        if (fit_all) {
+            vbud = vc + (do_vaa ? va : 0u);
+            lbud = lc + (do_laa ? la : 0u);
+        } else {
+            unsigned row_cap = udiv(avail, rem);
+            vbud = value[0] ? (row_cap > 110u ? 110u : row_cap) : 0u;
+            lbud = row_cap > vbud ? row_cap - vbud : 0u;
+            do_laa = 0; do_vaa = 0;
+        }
+        if (value[0]) {
+            menu_text_ex(p, 444, y + 21, 624, value, F_MD, vbud, 1, vink, do_vaa);
+        }
+        menu_text_ex(p, 153, y + 21, 440, item.label, F_MD, lbud, 0, ink, do_laa);
         if (!focused && i + 1u < ASTRA_MENU_ROWS) {
             box(p, 137, y + 59, 503, 1, &t->divider);
         }

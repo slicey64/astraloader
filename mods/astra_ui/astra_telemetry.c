@@ -1116,6 +1116,24 @@ int astra_telemetry_playback(struct astra_state *s)
 int astra_telemetry_menu_open(struct astra_state *s)
 {
     if (!(runtime(s)->ext_flags & EXT_MENU)) return -1;
+    /* Read Sony's full view status word via astra_view_api[15]'s GOT slot so AstraUI
+     * automatically yields to Stock Menu (bit 1), Stock Fn (bit 27), Quick Navi (bit 23),
+     * Warnings (bit 14), Dedicated Pages (+0x11: ISO/WB/Drive/Focus Area), and Auto Review (+0x23).
+     * Falls back cleanly to calling astra_view_api[15]() in offline mocks without a mapped GOT. */
+    uint32_t fn = astra_view_api[15] & ~1u;
+    uint32_t got_off = 0u, slot_off = 0u, view_ptr = 0u, view_word = 0u;
+    uint8_t dedicated = 0u, review = 0u;
+    if (test_read_self(fn + 0x14u, &got_off, 4u) &&
+        test_read_self(fn + 0x18u, &slot_off, 4u) &&
+        got_off > 0x10000u && got_off < 0x02000000u && slot_off < 0x100000u &&
+        test_read_self((fn + 8u) + got_off + slot_off, &view_ptr, 4u) &&
+        view_ptr >= 0x10000u &&
+        test_read_self(view_ptr, &view_word, 4u) &&
+        test_read_self(view_ptr + 0x11u, &dedicated, 1u) &&
+        test_read_self(view_ptr + 0x23u, &review, 1u)) {
+        if ((view_word & 0x08d04002u) || dedicated || review) return 1;
+        return 0;
+    }
     return ((uint32_t (*)(void))(uintptr_t)astra_view_api[15])() ? 1 : 0;
 }
 

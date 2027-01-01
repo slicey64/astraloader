@@ -494,9 +494,9 @@ class Machine:
         assert self.u.reg_read(UC_ARM_REG_PC) == STOP, f'{address!r} did not return'
         return self.u.reg_read(UC_ARM_REG_R0)
 
-    def event(self, key, new, old, ms, value=0):
+    def event(self, key, new, old, ms, value=0, repeat=0):
         self.now = ms
-        self.u.mem_write(EVENT, struct.pack('<6I',key,value,new,old,0,0))
+        self.u.mem_write(EVENT, struct.pack('<6I',key,value,new,old,0,repeat))
         self.call(self.obj+0x883c7c, 0x1234, DISPATCH, EVENT)
 
     def read_state(self): return State.from_buffer_copy(self.u.mem_read(self.state, ctypes.sizeof(State)))
@@ -829,8 +829,11 @@ def test_menu_and_pet(m):
     assert m.read_state().rail_tab == 1 and m.read_state().tab == 0
     key(0x15010090, 260)
     assert m.read_state().tab == 1 and not m.read_state().rail_focus
-    key(0x15010080, 280); key(0x15010080, 300); key(0x15010080, 310)
-    assert m.read_state().row == 3
+    # Photo tab is now grouped (5 categories): row 1 is "Focus" -> first item is Focus mode (row 3)
+    key(0x15010080, 280)
+    assert m.read_state().row == 1
+    key(0x15010060, 300)
+    assert m.read_state().popup == 1 and m.read_state().popup_tab == 1 and m.read_state().group == 2
     key(0x15010060, 320)
     assert m.read_state().popup == 2 and m.read_state().popup_sel == 2
     key(0x15010070, 340); key(0x15010070, 360); key(0x15010070, 380)
@@ -843,13 +846,15 @@ def test_menu_and_pet(m):
     assert m.sony_set_calls[-1] == (0x011, 4)
     assert m.read_state().closing  # Flash rendered once before the close transition
     m.now=626; m.call('astra_post_render')
+    assert m.read_state().popup == 1  # Returns to Photo Focus group!
+    key(0x15010110, 632); m.now=660; m.call('astra_post_render')
     assert m.read_state().popup == 0
-    key(0x15010110, 640)
+    key(0x15010110, 670)
     assert m.read_state().view == 0
-    key(0x15010110, 660)
-    assert (m.read_state().tab, m.read_state().row) == (1, 3)
-    key(0x15010060, 680)
-    key(0x15010110, 700)
+    key(0x15010110, 690)
+    assert (m.read_state().tab, m.read_state().row) == (1, 1)
+    key(0x15010060, 710)
+    key(0x15010110, 730)
     assert m.read_state().view == 1 and m.read_state().closing
     m.now=766; m.call('astra_post_render')
     assert m.read_state().popup == 0
@@ -1067,6 +1072,13 @@ def test_lifecycle(m):
     assert m.read_state().tab == 4
     m.event(0x15010020, 1, 0, 350)
     assert m.read_state().view == 0 and m.call('astra_should_skip') == 1
+    # By default (ASTRA_FN_ASTRA_ON == 0), Fn passes straight through to Sony's native Fn menu!
+    before_fn = len(m.forwarded)
+    m.event(0x15010120, 1, 0, 380)
+    m.event(0x15010120, 0, 1, 390)
+    assert m.read_state().view == 0 and len(m.forwarded) == before_fn + 2
+    # Enabling Setup -> Keys -> Fn key: Astra (bit 20 of opacity) activates the Astra Fn drawer.
+    s = m.read_state(); s.opacity |= (1 << 20); m.write_state(s)
     m.event(0x15010120, 1, 0, 400)
     m.event(0x15010120, 0, 1, 410)
     assert m.read_state().view == 2
@@ -1248,7 +1260,7 @@ def test_core_bridge(m):
     write_mod(1, b'OpenGate 6K', 1, 0x20, MOD_IMG, 0x1000, 0x100, 0x100, 0x100, 0x120,
               [(b'Mode', 0, [b'4K 24p', b'6K OpenGate'])])
     write_mod(2, b'FilmSims', 0, 0x20, 0, 0, 0, 0, 0, 0,
-              [(b'Stock', 1, [b'Classic', b'Kodak 2383'])])
+              [(b'Stock', 1, [b'Classic', b'Kodak 2383', b'Velvia'])])
 
     # astra_life(1) must automatically bind core.bin via ShimState + 0x10..0x1c!
     m.logs.clear()
@@ -1288,15 +1300,18 @@ def test_core_bridge(m):
     assert item_info(3, 0)[:2] == ('Power', 'Off')
     assert bytes(m.u.mem_read(CTX_BASE + 0x528 + 1 * 0x644 + 0x8d, 1)) == b'\x00'
 
-    # Full UI navigation test on Tab 3 (Mods): open FilmSims -> verify Power & Stock sub-option in popup!
+    # Full UI navigation test on Tab 3 (Mods): grouped categories -> Color & Look -> FilmSims -> 1-tap Power & Stock!
     s = m.read_state(); s.view = 1; s.tab = 3; s.row = 1; s.mod_detail = 0; m.write_state(s)
-    assert m.call('astra_menu_count', m.state) == 2
-    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER on FilmSims -> opens ASTRA_POP_GROUP
+    assert m.call('astra_menu_count', m.state) == 2  # 2 non-empty categories: Video & Codec, Color & Look
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER Color & Look -> category popup
+    assert m.read_state().popup == 1 and m.read_state().group == 2 and m.read_state().mod_detail == 0
+    assert m.call('astra_popup_items', m.state) == 1  # FilmSims
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER FilmSims -> Mod Detail
     assert m.read_state().popup == 1 and m.read_state().mod_detail == 1
     assert m.call('astra_popup_items', m.state) == 2  # Power + Stock
     m.call('astra_menu_navigate', m.state, 0x15010080, 0)  # DOWN to Stock
-    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER -> opens ASTRA_POP_OPTIONS (Classic / Kodak 2383)
-    assert m.read_state().popup == 2 and m.read_state().popup_count == 2 and m.read_state().popup_sel == 1
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER -> opens ASTRA_POP_OPTIONS (3 choices)
+    assert m.read_state().popup == 2 and m.read_state().popup_count == 3 and m.read_state().popup_sel == 1
     m.call('astra_menu_navigate', m.state, 0x15010070, 0)  # UP to Classic (0)
     m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # ENTER -> commits sub-option 0!
     assert bytes(m.u.mem_read(CTX_BASE + 0x528 + 2 * 0x644 + 0x1f8, 1)) == b'\x00'
@@ -1454,6 +1469,147 @@ def test_cinema_pro_features(m):
     assert b'ASTRA_CFG.DAT' in m.pet_disk
     print('PASS AstraUI Cinema Pro + Film Pack Submenu suite')
 
+
+def test_tester_feedback_v2(m):
+    """Verify all 7 tester feedback improvements:
+    1. Stock Custom Keys & Stock Fn pass-through by default + optional Astra Fn toggle
+    2. 2-level AA text emits translucent fringe rects within <1900 budget
+    3. 1-tap direct toggles (binary settings, 0-sub-option mods, Power row in Mod Detail)
+    4. Grouped Mods tab (4 categories, skip empty, Back returns to category)
+    5. Touch-drag vertical scrolling (scrolls without activating; clean tap activates; live/playback passes through)
+    6. Grouped Photo tab (5 categories covering all 17 settings)
+    7. Multi-Selector joystick 8-way + hold-repeat + center push navigation."""
+    m.call('astra_life', 1)
+
+    # 1. Custom keys C1/C2/C3/AEL & Fn pass straight through to Sony by default
+    before_fwd = len(m.forwarded)
+    for k in (0x15010160, 0x15010170, 0x15010180, 0x15010220, 0x15010120):
+        m.event(k, 1, 0, 100); m.event(k, 0, 1, 105)
+    assert len(m.forwarded) == before_fwd + 10 and m.read_state().view == 0
+
+    # Open Menu via short MENU press
+    m.event(0x15010110, 1, 0, 150); m.event(0x15010110, 0, 1, 160)
+    m.call('astra_post_render')
+    assert m.read_state().view == 1
+
+    # 2. Verify 2-level AA text emits translucent fringe rects (0 < a < 255) & stays < 1900
+    m.rects.clear(); m.rect_colors.clear()
+    m.call('astra_draw', m.state, CANVAS, FILL | 1)
+    assert 0 < len(m.rects) < 1900
+    assert any(0 < a < 255 for (_, _, _, a) in m.rect_colors), 'Expected AA fringe rects'
+
+    # 7. Multi-Selector Joystick: 0x150104f0 bitmask (bit1=DOWN, bit0=UP, bit2=LEFT, bit3=RIGHT) + repeat + 0x15010460 push
+    assert m.read_state().tab == 0 and m.read_state().row == 0
+    m.event(0x150104f0, 0x02, 0x00, 200)          # Joy DOWN -> row 1
+    m.event(0x150104f0, 0x02, 0x02, 240, repeat=1) # Joy DOWN hold-repeat -> row 2
+    m.event(0x150104f0, 0x00, 0x02, 260)          # Joy release
+    m.call('astra_post_render')
+    assert m.read_state().row == 2, f'Joystick down failed: {m.read_state().row}'
+    m.event(0x150104f0, 0x01, 0x00, 280)          # Joy UP -> row 1
+    m.event(0x150104f0, 0x00, 0x01, 290)
+    m.call('astra_post_render')
+    assert m.read_state().row == 1
+    # Joy LEFT -> rail focus; Joy DOWN -> Photo (tab 1); Joy PUSH (0x15010460) -> enter Photo
+    m.event(0x150104f0, 0x04, 0x00, 300); m.event(0x150104f0, 0x00, 0x04, 305)
+    m.event(0x150104f0, 0x02, 0x00, 310); m.event(0x150104f0, 0x00, 0x02, 315)
+    m.event(0x15010460, 1, 0, 320);       m.event(0x15010460, 0, 1, 325)
+    m.call('astra_post_render')
+    assert m.read_state().tab == 1 and not m.read_state().rail_focus
+
+    # 6. Grouped Photo tab: 5 categories covering all 17 Photo items
+    assert m.call('astra_menu_count', m.state) == 5
+    photo_total = 0
+    for g in range(5):
+        s = m.read_state(); s.tab = 1; s.row = g; s.popup = 0; m.write_state(s)
+        m.call('astra_menu_navigate', m.state, 0x15010060, 0)
+        assert m.read_state().popup == 1 and m.read_state().popup_tab == 1
+        photo_total += m.call('astra_popup_items', m.state)
+        m.call('astra_menu_back', m.state); m.call('astra_menu_frame', m.state, 500)
+    assert photo_total == 17, f'Expected 17 grouped Photo items, got {photo_total}'
+
+    # 3. 1-tap direct toggles: Setup -> Keys -> Fn key (row 0 = settings 41) toggles Stock <-> Astra without nested popup!
+    s = m.read_state(); s.tab = 4; s.row = 2; s.popup = 0; m.write_state(s)  # Setup -> Keys
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)
+    assert m.read_state().popup == 1 and m.read_state().group == 3 and m.read_state().popup_sel == 0
+    assert not ((m.read_state().opacity >> 20) & 1)
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # 1-tap toggle Fn key -> Astra!
+    assert m.read_state().popup == 1 and ((m.read_state().opacity >> 20) & 1) == 1  # Stays in Keys group!
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # 1-tap back to Stock!
+    assert ((m.read_state().opacity >> 20) & 1) == 0
+
+    # 3 & 4. Grouped Mods + 0-sub-option 1-tap mod toggle + Power 1-tap toggle in Mod Detail
+    mods = [
+        [b'OpenGate7M3', 0, 1],   # cat 0: Video & Codec (has 1 sub-option -> opens Mod Detail)
+        [b'FilmSims3D', 0, 0],    # cat 1: Color & Look
+        [b'VideoEyeAF', 0, 0],    # cat 2: Focus & IBIS (0 sub-options -> 1-tap direct toggle!)
+        [b'NoTvNag', 0, 0],       # cat 3: Photo & Tools (0 sub-options -> 1-tap direct toggle!)
+    ]
+    def g_cnt(*_): m.ret(len(mods))
+    def g_inf(*_):
+        idx, out = m.u.reg_read(UC_ARM_REG_R0), m.u.reg_read(UC_ARM_REG_R1)
+        if idx >= len(mods): m.ret(0); return
+        m.u.mem_write(out, struct.pack('<32sII', mods[idx][0], mods[idx][1], mods[idx][2])); m.ret(1)
+    def g_sub(*_):
+        idx, sub, out = m.u.reg_read(UC_ARM_REG_R0), m.u.reg_read(UC_ARM_REG_R1), m.u.reg_read(UC_ARM_REG_R2)
+        if idx != 0 or sub != 0: m.ret(0); return
+        m.u.mem_write(out, struct.pack('<32sII', b'Desqueeze', 0, 3)); m.ret(1)
+    def g_tog(*_):
+        idx = m.u.reg_read(UC_ARM_REG_R0)
+        mods[idx][1] ^= 1
+        m.ret(1)
+    def g_set(*_): m.ret(1)
+    def g_act(*_): m.ret(1)
+    api = DATA + 0xb700
+    funcs = [STOP + 0x520 + 0x10 * i for i in range(6)]
+    for addr, fn in zip(funcs, (g_cnt, g_inf, g_sub, g_tog, g_set, g_act)):
+        m.u.hook_add(UC_HOOK_CODE, fn, begin=addr, end=addr + 1)
+    m.u.mem_write(api, struct.pack('<9I', 0x31504141, 1, 36, *(x | 1 for x in funcs)))
+    assert m.call('astra_registry_bind', m.state, api) == 1
+
+    s = m.read_state(); s.tab = 3; s.row = 3; s.popup = 0; s.group = 0; s.mod_detail = 0; m.write_state(s)
+    assert m.call('astra_menu_count', m.state) == 4  # All 4 mod categories present
+    # Open Photo & Tools (row 3) -> 1-tap toggle NoTvNag (0 sub-options) directly ON without opening Mod Detail!
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)
+    assert m.read_state().popup == 1 and m.read_state().group == 4 and m.read_state().mod_detail == 0
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)
+    assert mods[3][1] == 1 and m.read_state().mod_detail == 0 and m.read_state().popup == 1
+    # Back to Mods list, open Video & Codec (row 0) -> OpenGate7M3 -> Mod Detail -> 1-tap Power toggle!
+    m.call('astra_menu_back', m.state); m.call('astra_menu_frame', m.state, 600)
+    s = m.read_state(); s.row = 0; m.write_state(s)
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # Enter Video & Codec
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # Enter OpenGate7M3 Mod Detail
+    assert m.read_state().popup == 1 and m.read_state().mod_detail == 1 and m.read_state().group == 1
+    m.call('astra_menu_navigate', m.state, 0x15010060, 0)  # 1-tap Power -> ON (no [Off/On] popup!)
+    assert mods[0][1] == 1 and m.read_state().popup == 1 and m.read_state().mod_detail == 1
+    # Back from Mod Detail returns to Video & Codec category (not all the way out)
+    m.call('astra_menu_back', m.state); m.call('astra_menu_frame', m.state, 700)
+    assert m.read_state().popup == 1 and m.read_state().mod_detail == 0 and m.read_state().group == 1
+
+    # 5. Touch-drag vertical scrolling on Video tab (scrolls rows without accidentally activating!)
+    s = m.read_state(); s.view = 1; s.tab = 0; s.row = 0; s.popup = 0; s.group = 0; s.mod_detail = 0; m.write_state(s)
+    m.event(0x11013001, 0x00000001, 0x00000000, 800, (300 << 16) | 340)  # DOWN
+    m.event(0x11013001, 0x80000001, 0x00000001, 820, (300 << 16) | 290)  # MOVE -50px -> +1 row
+    m.event(0x11013001, 0x80000001, 0x80000001, 840, (300 << 16) | 240)  # MOVE -50px -> +2 rows
+    m.event(0x11013001, 0x00000000, 0x80000001, 860, (300 << 16) | 240)  # UP
+    m.call('astra_post_render')
+    assert m.read_state().row >= 2 and m.read_state().popup == 0, (m.read_state().row, m.read_state().popup)
+    # Clean tap (no drag) activates row 0 ("File format" -> opens options popup)
+    m.event(0x11013001, 0x00000001, 0x00000000, 900, (300 << 16) | 80)   # DOWN on row 0
+    m.event(0x11013001, 0x00000000, 0x00000001, 910, (300 << 16) | 82)   # UP (+2px < 18px threshold)
+    m.call('astra_post_render')
+    assert m.read_state().popup == 2 and m.read_state().row == 0
+
+    # Live / Playback touch events pass 100% through to Sony untouched!
+    s = m.read_state(); s.view = 0; s.popup = 0; m.write_state(s)
+    before_touch = len(m.forwarded)
+    m.event(0x11013001, 0x00000001, 0x00000000, 950, (320 << 16) | 240)
+    m.event(0x11013001, 0x80000001, 0x00000001, 960, (240 << 16) | 240)
+    m.event(0x11013001, 0x00000000, 0x80000001, 970, (240 << 16) | 240)
+    assert len(m.forwarded) == before_touch + 3
+
+    m.call('astra_life', 0)
+    print('PASS tester feedback v2 (stock Fn/keys, 2-level AA, 1-tap toggles, grouped Photo/Mods, touch-drag scroll, joystick)')
+
 if __name__ == '__main__':
     for delta in (0, 0x01000000, 0x0606d000 - REF_BASE):
         test_loader_jumps(delta)
@@ -1473,6 +1629,7 @@ if __name__ == '__main__':
     test_stop_meter_about_and_stock_menu(Machine())
     test_pet_moods_hats_usb_and_cameos(Machine())
     test_cinema_pro_features(Machine())
+    test_tester_feedback_v2(Machine())
     test_mod_adapter(Machine())
     test_core_bridge(Machine())
     print('PASS private mod adapter, live MLCR v2 core.bin bridge, sub-option cfg_cb, toggle, and self-protection')

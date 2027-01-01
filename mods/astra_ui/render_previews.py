@@ -42,16 +42,22 @@ static uint32_t preview_usb_seed = 0u;
 uint32_t astra_pet_live_flags(const struct astra_state *s) { (void)s; return preview_pet_flags; }
 uint32_t astra_usb_seed(const struct astra_state *s) { (void)s; return preview_usb_seed; }
 
-/* Mock provider demonstrating live Video/Look/Mods integration in previews. */
-static uint32_t mock_mod_count(void) { return 4u; }
+/* Mock provider demonstrating live Video/Look/Mods integration across all 4 categories. */
+static uint32_t mock_mod_count(void) { return 7u; }
 static int mock_mod_info(uint32_t i, struct astra_mod_info *out)
 {
-    static const char names[4][32] = {"AstraUI", "OpenGate 6K", "FilmSims", "Cine Clean NR"};
-    static const uint32_t flags[4] = {0u, ASTRA_MOD_ENABLED, ASTRA_MOD_ENABLED, 0u};
-    if (i >= 4u) return 0;
+    static const char names[7][32] = {
+        "AstraUI", "OpenGate 7M3", "Film Sims 3D", "Recipe Lab",
+        "VideoEyeAF", "SteadyPlus", "NoTvNag"
+    };
+    static const uint32_t flags[7] = {
+        0u, ASTRA_MOD_ENABLED, ASTRA_MOD_ENABLED, 0u,
+        ASTRA_MOD_ENABLED, 0u, ASTRA_MOD_ENABLED
+    };
+    if (i >= 7u) return 0;
     memcpy(out->name, names[i], 32);
     out->flags = flags[i];
-    out->sub_count = 1u;
+    out->sub_count = (i == 1u) ? 1u : 0u;
     return 1;
 }
 static int mock_mod_sub(uint32_t i, uint32_t j, struct astra_sub_info *out)
@@ -207,6 +213,14 @@ int main(int argc, char **argv)
     s.popup_row=1u; s.popup_count=8u; s.popup_sel=1u; s.popup_first=0u;
     snprintf(path,sizeof(path),"%s/pack_recipelab.txt",dir); dump(path,&s);
 
+    /* Grouped Photo & Grouped Mods previews */
+    s.view=ASTRA_MENU; s.tab=ASTRA_CAMERA; s.row=1u; s.popup=0u; s.rail_focus=0u;
+    s.opacity=2u | (ASTRA_THEME_OBSIDIAN << 8);
+    snprintf(path,sizeof(path),"%s/photo_groups.txt",dir); dump(path,&s);
+
+    s.tab=ASTRA_MODS; s.row=0u; s.popup=0u;
+    snprintf(path,sizeof(path),"%s/mods_groups.txt",dir); dump(path,&s);
+
     /* Empty Mods tab + Card-almost-full sidebar cameo preview */
     s.view=ASTRA_MENU; s.tab=ASTRA_MODS; s.popup=0u; s.mod_api=0;
     s.battery_pct=84; s.pet_style=0u | (0u << 4) | (0u << 8);
@@ -318,6 +332,7 @@ def main():
             ('polar_white', None), ('liquid_glass', full_bg), ('tamagotchi', None),
             ('about', None), ('usb_obsidian', None), ('usb_polar_white', None),
             ('empty_mods', None), ('pack_filmsims', None), ('pack_recipelab', None),
+            ('photo_groups', None), ('mods_groups', None),
         ]
         # Overlay the actual ARM pickers' emitted rectangles on the host Astra renderer.
         import importlib.util

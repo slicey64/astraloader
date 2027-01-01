@@ -155,7 +155,7 @@ int main(void)
         s.fn_slot=slot; record(&mock_fn,&s,0,0,0);
     }
     print_peak("MOCK_MODS_MENU",&mock_menu); print_peak("MOCK_MODS_FN",&mock_fn);
-    struct peak rail={0}, group={0}, options={0}, pet={0}, pack={0};
+    struct peak rail={0}, group={0}, photo_grp={0}, mods_grp={0}, options={0}, pet={0}, pack={0};
     s.view=ASTRA_MENU;
     for (unsigned theme=0; theme<ASTRA_THEME_COUNT; ++theme)
     for (unsigned tab=0; tab<ASTRA_TABS; ++tab)
@@ -164,6 +164,10 @@ int main(void)
         s.rail_focus=1u; s.rail_tab=tab; s.popup=0u; record(&rail,&s,0,0,0);
         s.rail_focus=0u; s.popup=ASTRA_POP_GROUP; s.group=3u; s.popup_tab=ASTRA_SETTINGS;
         s.popup_sel=5u; s.popup_first=0u; record(&group,&s,0,0,0);
+        s.popup=ASTRA_POP_GROUP; s.group=1u; s.popup_tab=ASTRA_CAMERA; s.mod_detail=0u;
+        s.popup_sel=0u; s.popup_first=0u; record(&photo_grp,&s,0,0,0);
+        s.popup=ASTRA_POP_GROUP; s.group=4u; s.popup_tab=ASTRA_MODS; s.mod_detail=0u;
+        s.popup_sel=0u; s.popup_first=0u; record(&mods_grp,&s,0,0,0);
         s.popup=ASTRA_POP_OPTIONS; s.popup_tab=ASTRA_VIDEO; s.popup_row=1u;
         s.popup_count=27u;
         for (unsigned k=0; k<27u; ++k) { s.option_value[k]=k; s.option_locked[k]=(uint8_t)(k&1u); }
@@ -184,6 +188,7 @@ int main(void)
         }
     }
     print_peak("RAIL",&rail); print_peak("CATEGORY_GROUP",&group);
+    print_peak("PHOTO_GROUP",&photo_grp); print_peak("MODS_GROUP",&mods_grp);
     print_peak("CATEGORY_OPTIONS",&options); print_peak("PET",&pet); print_peak("PACK_SUBMENU",&pack);
     s.popup=0u; s.rail_focus=0u;
     print_peak("LIVE",&live); print_peak("MENU",&menu); print_peak("FN",&fn);
